@@ -10,6 +10,8 @@ use crate::io::{self, IoSlice, IoSliceMut};
 use crate::net::addr::SocketAddrArg;
 #[cfg(linux_kernel)]
 use crate::net::UCred;
+#[cfg(linux_raw_dep)]
+use crate::timespec::{Nsecs, Secs, Timespec};
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of, size_of_val, take, MaybeUninit};
@@ -76,6 +78,16 @@ macro_rules! cmsg_space {
             $len * ::core::mem::size_of::<::core::primitive::u32>(),
         )
     };
+    (ScmTimestamp($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * 2 * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
+    (ScmTimestampns($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * 2 * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
 
     // Combo Rules
     ($firstid:ident($firstex:expr), $($restid:ident($restex:expr)),*) => {{
@@ -112,6 +124,16 @@ macro_rules! cmsg_aligned_space {
     (RxqOvfl($len:expr)) => {
         $crate::net::__cmsg_aligned_space(
             $len * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
+    (ScmTimestamp($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * 2 * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
+    (ScmTimestampns($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * 2 * ::core::mem::size_of::<::core::primitive::u64>(),
         )
     };
 
@@ -204,6 +226,22 @@ pub enum RecvAncillaryMessage<'a> {
     #[cfg(linux_kernel)]
     #[doc(alias = "SO_RXQ_OVFL")]
     RxqOvfl(u32),
+    /// The time when the kernel received this packet, from
+    /// `CLOCK_REALTIME`, with microsecond resolution. Enable it with
+    /// [`set_socket_timestamp`].
+    ///
+    /// [`set_socket_timestamp`]: crate::net::sockopt::set_socket_timestamp
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "SCM_TIMESTAMP")]
+    ScmTimestamp(Timespec),
+    /// The time when the kernel received this packet, from
+    /// `CLOCK_REALTIME`, with nanosecond resolution. Enable it with
+    /// [`set_socket_timestampns`].
+    ///
+    /// [`set_socket_timestampns`]: crate::net::sockopt::set_socket_timestampns
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "SCM_TIMESTAMPNS")]
+    ScmTimestampns(Timespec),
 }
 
 /// Buffer for sending ancillary messages with [`sendmsg`] and
@@ -615,6 +653,54 @@ impl<'buf> AncillaryDrain<'buf> {
                     if payload_len >= size_of::<u32>() {
                         let drops = payload.cast::<u32>().read_unaligned();
                         Some(RecvAncillaryMessage::RxqOvfl(drops))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SO_TIMESTAMP_OLD) => {
+                    if payload_len >= size_of::<c::__kernel_old_timeval>() {
+                        let tv = payload.cast::<c::__kernel_old_timeval>().read_unaligned();
+                        Some(RecvAncillaryMessage::ScmTimestamp(Timespec {
+                            tv_sec: tv.tv_sec as Secs,
+                            tv_nsec: tv.tv_usec as Nsecs * 1000,
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SO_TIMESTAMP_NEW) => {
+                    if payload_len >= size_of::<c::__kernel_sock_timeval>() {
+                        let tv = payload.cast::<c::__kernel_sock_timeval>().read_unaligned();
+                        Some(RecvAncillaryMessage::ScmTimestamp(Timespec {
+                            tv_sec: tv.tv_sec as Secs,
+                            tv_nsec: tv.tv_usec as Nsecs * 1000,
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SO_TIMESTAMPNS_OLD) => {
+                    if payload_len >= size_of::<c::__kernel_old_timespec>() {
+                        let ts = payload.cast::<c::__kernel_old_timespec>().read_unaligned();
+                        Some(RecvAncillaryMessage::ScmTimestampns(Timespec {
+                            tv_sec: ts.tv_sec as Secs,
+                            tv_nsec: ts.tv_nsec as Nsecs,
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SO_TIMESTAMPNS_NEW) => {
+                    if payload_len >= size_of::<c::__kernel_timespec>() {
+                        let ts = payload.cast::<c::__kernel_timespec>().read_unaligned();
+                        Some(RecvAncillaryMessage::ScmTimestampns(Timespec {
+                            tv_sec: ts.tv_sec as Secs,
+                            tv_nsec: ts.tv_nsec as Nsecs,
+                        }))
                     } else {
                         None
                     }

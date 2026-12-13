@@ -233,6 +233,59 @@ pub(crate) fn socket_rxq_ovfl(fd: BorrowedFd<'_>) -> io::Result<bool> {
     getsockopt(fd, c::SOL_SOCKET, c::SO_RXQ_OVFL).map(to_bool)
 }
 
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_socket_timestamp(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    set_bool_new_old(fd, c::SO_TIMESTAMP_NEW, c::SO_TIMESTAMP_OLD, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn socket_timestamp(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    // `SO_TIMESTAMP_NEW` also reports `true` when `SO_TIMESTAMPNS` is enabled.
+    Ok(get_bool_new_old(fd, c::SO_TIMESTAMP_NEW, c::SO_TIMESTAMP_OLD)? && !socket_timestampns(fd)?)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_socket_timestampns(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    set_bool_new_old(fd, c::SO_TIMESTAMPNS_NEW, c::SO_TIMESTAMPNS_OLD, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn socket_timestampns(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    get_bool_new_old(fd, c::SO_TIMESTAMPNS_NEW, c::SO_TIMESTAMPNS_OLD)
+}
+
+/// Set a `SOL_SOCKET` option that has a `_NEW` variant since Linux 5.1.
+///
+/// On 64-bit targets, `_OLD` already uses 64-bit time, so use it like libc
+/// does. `_NEW` would also switch `SO_TIMESTAMPING` messages to `_NEW`.
+#[cfg(linux_raw_dep)]
+fn set_bool_new_old(fd: BorrowedFd<'_>, new: u32, old: u32, value: bool) -> io::Result<()> {
+    if cfg!(any(
+        target_pointer_width = "64",
+        all(target_arch = "x86_64", target_pointer_width = "32")
+    )) {
+        return setsockopt(fd, c::SOL_SOCKET, old, from_bool(value));
+    }
+    match setsockopt(fd, c::SOL_SOCKET, new, from_bool(value)) {
+        Err(io::Errno::NOPROTOOPT) => setsockopt(fd, c::SOL_SOCKET, old, from_bool(value)),
+        otherwise => otherwise,
+    }
+}
+
+/// Get a `SOL_SOCKET` option that has a `_NEW` variant since Linux 5.1. The
+/// `_NEW` variant only reports `true` if it was set with `_NEW`.
+#[cfg(linux_raw_dep)]
+fn get_bool_new_old(fd: BorrowedFd<'_>, new: u32, old: u32) -> io::Result<bool> {
+    match getsockopt(fd, c::SOL_SOCKET, new).map(to_bool) {
+        Ok(false) | Err(io::Errno::NOPROTOOPT) => getsockopt(fd, c::SOL_SOCKET, old).map(to_bool),
+        otherwise => otherwise,
+    }
+}
+
 #[inline]
 pub(crate) fn set_socket_timeout(
     fd: BorrowedFd<'_>,

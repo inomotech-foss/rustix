@@ -63,8 +63,21 @@ pub(crate) const ETH_P_XDSA: c_int = linux_raw_sys::if_ether::ETH_P_XDSA as _;
 pub(crate) const ETH_P_MAP: c_int = linux_raw_sys::if_ether::ETH_P_MAP as _;
 #[cfg(all(linux_raw_dep, feature = "net"))]
 pub(crate) const ETH_P_MCTP: c_int = linux_raw_sys::if_ether::ETH_P_MCTP as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_TIMESTAMP_OLD: c_int = linux_raw_sys::net::SO_TIMESTAMP_OLD as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_TIMESTAMP_NEW: c_int = linux_raw_sys::net::SO_TIMESTAMP_NEW as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_TIMESTAMPNS_OLD: c_int = linux_raw_sys::net::SO_TIMESTAMPNS_OLD as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_TIMESTAMPNS_NEW: c_int = linux_raw_sys::net::SO_TIMESTAMPNS_NEW as _;
 #[cfg(all(linux_raw_dep, feature = "mount"))]
 pub(crate) const MS_NOSYMFOLLOW: c_ulong = linux_raw_sys::general::MS_NOSYMFOLLOW as _;
+
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) use linux_raw_sys::general::{
+    __kernel_old_timespec, __kernel_old_timeval, __kernel_sock_timeval, __kernel_timespec,
+};
 
 // libc lacks the CAN types on Android.
 #[cfg(all(linux_raw_dep, feature = "net"))]

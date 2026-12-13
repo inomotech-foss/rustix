@@ -564,6 +564,33 @@ fn test_socket_rxq_ovfl() {
     assert_eq!(sockopt::socket_rxq_ovfl(&s), Ok(true));
 }
 
+#[cfg(linux_raw_dep)]
+#[test]
+fn test_socket_timestamp() {
+    crate::init();
+
+    let s = rustix::net::socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+
+    assert_eq!(sockopt::socket_timestamp(&s), Ok(false));
+    assert_eq!(sockopt::socket_timestampns(&s), Ok(false));
+    sockopt::set_socket_timestamp(&s, true).unwrap();
+    assert_eq!(sockopt::socket_timestamp(&s), Ok(true));
+    assert_eq!(sockopt::socket_timestampns(&s), Ok(false));
+
+    match sockopt::set_socket_timestampns(&s, true) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(io::Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    assert_eq!(sockopt::socket_timestamp(&s), Ok(false));
+    assert_eq!(sockopt::socket_timestampns(&s), Ok(true));
+
+    sockopt::set_socket_timestamp(&s, false).unwrap();
+    assert_eq!(sockopt::socket_timestamp(&s), Ok(false));
+    assert_eq!(sockopt::socket_timestampns(&s), Ok(false));
+}
+
 #[cfg(any(linux_kernel, target_os = "cygwin"))]
 #[test]
 fn test_socketopts_ip_mtu() {

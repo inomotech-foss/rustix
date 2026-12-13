@@ -445,6 +445,70 @@ pub fn socket_rxq_ovfl<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
     backend::net::sockopt::socket_rxq_ovfl(fd.as_fd())
 }
 
+/// `setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP, value)`
+///
+/// Whether [`recvmsg`] reports the receive time of each packet in
+/// [`RecvAncillaryMessage::ScmTimestamp`].
+///
+/// This shares a setting with [`set_socket_timestampns`]. Enabling one
+/// disables the other. Disabling either disables both.
+///
+/// See the [module-level documentation] for more.
+///
+/// [`recvmsg`]: crate::net::recvmsg
+/// [`RecvAncillaryMessage::ScmTimestamp`]: crate::net::RecvAncillaryMessage::ScmTimestamp
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "SO_TIMESTAMP")]
+pub fn set_socket_timestamp<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_socket_timestamp(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_SOCKET, SO_TIMESTAMP)`
+///
+/// See the [module-level documentation] for more.
+///
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "SO_TIMESTAMP")]
+pub fn socket_timestamp<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::socket_timestamp(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, value)`
+///
+/// Whether [`recvmsg`] reports the receive time of each packet in
+/// [`RecvAncillaryMessage::ScmTimestampns`].
+///
+/// This shares a setting with [`set_socket_timestamp`]. Enabling one
+/// disables the other. Disabling either disables both.
+///
+/// See the [module-level documentation] for more.
+///
+/// [`recvmsg`]: crate::net::recvmsg
+/// [`RecvAncillaryMessage::ScmTimestampns`]: crate::net::RecvAncillaryMessage::ScmTimestampns
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "SO_TIMESTAMPNS")]
+pub fn set_socket_timestampns<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_socket_timestampns(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS)`
+///
+/// See the [module-level documentation] for more.
+///
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "SO_TIMESTAMPNS")]
+pub fn socket_timestampns<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::socket_timestampns(fd.as_fd())
+}
+
 /// `setsockopt(fd, SOL_SOCKET, id, value)`—Set the sending or receiving
 /// timeout.
 ///

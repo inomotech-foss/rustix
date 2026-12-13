@@ -202,3 +202,68 @@ fn test_rxq_ovfl() {
     };
     assert!((1..NUM_PACKETS).contains(&drops), "{drops}");
 }
+
+/// Test that `recvmsg` reports receive times with `SO_TIMESTAMP` and
+/// `SO_TIMESTAMPNS`.
+#[cfg(linux_raw_dep)]
+#[test]
+fn test_timestamp() {
+    use rustix::io::{Errno, IoSliceMut};
+    use rustix::net::{
+        bind, getsockname, recvmsg, sendto, socket, sockopt, AddressFamily, RecvAncillaryBuffer,
+        RecvAncillaryMessage, RecvFlags, SendFlags, SocketType,
+    };
+    use std::mem::MaybeUninit;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    crate::init();
+
+    let recv_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    bind(&recv_sock, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = getsockname(&recv_sock).unwrap();
+    let send_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+
+    let receive = |nanos: bool| {
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        sendto(&send_sock, b"x", SendFlags::empty(), &addr).unwrap();
+        let mut buffer = [0_u8; 1];
+        let mut cmsg_space =
+            [MaybeUninit::uninit(); rustix::cmsg_space!(ScmTimestamp(1), ScmTimestampns(1))];
+        let mut cmsg_buffer = RecvAncillaryBuffer::new(cmsg_space.as_mut_slice());
+        recvmsg(
+            &recv_sock,
+            &mut [IoSliceMut::new(&mut buffer)],
+            &mut cmsg_buffer,
+            RecvFlags::empty(),
+        )
+        .unwrap();
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let time = cmsg_buffer
+            .drain()
+            .find_map(|msg| match msg {
+                RecvAncillaryMessage::ScmTimestamp(time) if !nanos => Some(time),
+                RecvAncillaryMessage::ScmTimestampns(time) if nanos => Some(time),
+                _ => None,
+            })
+            .expect("no timestamp message");
+        let time = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+        // `SO_TIMESTAMP` rounds down to microseconds.
+        assert!(
+            before - Duration::from_micros(1) <= time,
+            "{before:?} {time:?}"
+        );
+        assert!(time <= after, "{time:?} {after:?}");
+    };
+
+    sockopt::set_socket_timestamp(&recv_sock, true).unwrap();
+    receive(false);
+
+    match sockopt::set_socket_timestampns(&recv_sock, true) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    receive(true);
+}
