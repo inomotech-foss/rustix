@@ -547,6 +547,23 @@ fn test_socket_passcred() {
     assert_eq!(sockopt::socket_passcred(&s), Ok(true));
 }
 
+#[cfg(linux_kernel)]
+#[test]
+fn test_socket_rxq_ovfl() {
+    crate::init();
+
+    let s = rustix::net::socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+
+    assert_eq!(sockopt::socket_rxq_ovfl(&s), Ok(false));
+    match sockopt::set_socket_rxq_ovfl(&s, true) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(io::Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    assert_eq!(sockopt::socket_rxq_ovfl(&s), Ok(true));
+}
+
 #[cfg(any(linux_kernel, target_os = "cygwin"))]
 #[test]
 fn test_socketopts_ip_mtu() {

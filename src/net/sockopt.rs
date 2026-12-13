@@ -416,6 +416,35 @@ pub fn socket_passcred<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
     backend::net::sockopt::socket_passcred(fd.as_fd())
 }
 
+/// `setsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, value)`
+///
+/// Whether [`recvmsg`] reports dropped packets in
+/// [`RecvAncillaryMessage::RxqOvfl`].
+///
+/// See the [module-level documentation] for more.
+///
+/// [`recvmsg`]: crate::net::recvmsg
+/// [`RecvAncillaryMessage::RxqOvfl`]: crate::net::RecvAncillaryMessage::RxqOvfl
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_kernel)]
+#[inline]
+#[doc(alias = "SO_RXQ_OVFL")]
+pub fn set_socket_rxq_ovfl<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_socket_rxq_ovfl(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL)`
+///
+/// See the [module-level documentation] for more.
+///
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_kernel)]
+#[inline]
+#[doc(alias = "SO_RXQ_OVFL")]
+pub fn socket_rxq_ovfl<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::socket_rxq_ovfl(fd.as_fd())
+}
+
 /// `setsockopt(fd, SOL_SOCKET, id, value)`—Set the sending or receiving
 /// timeout.
 ///

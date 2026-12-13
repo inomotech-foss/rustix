@@ -71,6 +71,11 @@ macro_rules! cmsg_space {
             $len * ::core::mem::size_of::<::core::primitive::u64>(),
         )
     };
+    (RxqOvfl($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
 
     // Combo Rules
     ($firstid:ident($firstex:expr), $($restid:ident($restex:expr)),*) => {{
@@ -102,6 +107,11 @@ macro_rules! cmsg_aligned_space {
     (TxTime($len:expr)) => {
         $crate::net::__cmsg_aligned_space(
             $len * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
+    (RxqOvfl($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * ::core::mem::size_of::<::core::primitive::u32>(),
         )
     };
 
@@ -183,6 +193,17 @@ pub enum RecvAncillaryMessage<'a> {
     #[cfg(linux_kernel)]
     #[doc(alias = "SCM_CREDENTIALS")]
     ScmCredentials(UCred),
+    /// The total number of packets that the socket dropped before it queued
+    /// this one. It counts from socket creation, so subtract the previous
+    /// value to get new drops.
+    ///
+    /// Linux only sends this when the number isn't 0. Enable it with
+    /// [`set_socket_rxq_ovfl`].
+    ///
+    /// [`set_socket_rxq_ovfl`]: crate::net::sockopt::set_socket_rxq_ovfl
+    #[cfg(linux_kernel)]
+    #[doc(alias = "SO_RXQ_OVFL")]
+    RxqOvfl(u32),
 }
 
 /// Buffer for sending ancillary messages with [`sendmsg`] and
@@ -585,6 +606,15 @@ impl<'buf> AncillaryDrain<'buf> {
                     if payload_len >= size_of::<UCred>() {
                         let ucred = payload.cast::<UCred>().read_unaligned();
                         Some(RecvAncillaryMessage::ScmCredentials(ucred))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_kernel)]
+                (c::SOL_SOCKET, c::SO_RXQ_OVFL) => {
+                    if payload_len >= size_of::<u32>() {
+                        let drops = payload.cast::<u32>().read_unaligned();
+                        Some(RecvAncillaryMessage::RxqOvfl(drops))
                     } else {
                         None
                     }

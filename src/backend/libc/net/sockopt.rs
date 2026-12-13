@@ -239,6 +239,18 @@ pub(crate) fn socket_passcred(fd: BorrowedFd<'_>) -> io::Result<bool> {
     getsockopt(fd, c::SOL_SOCKET, c::SO_PASSCRED).map(to_bool)
 }
 
+#[cfg(linux_kernel)]
+#[inline]
+pub(crate) fn set_socket_rxq_ovfl(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    setsockopt(fd, c::SOL_SOCKET, c::SO_RXQ_OVFL, from_bool(value))
+}
+
+#[cfg(linux_kernel)]
+#[inline]
+pub(crate) fn socket_rxq_ovfl(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    getsockopt(fd, c::SOL_SOCKET, c::SO_RXQ_OVFL).map(to_bool)
+}
+
 #[inline]
 pub(crate) fn set_socket_timeout(
     fd: BorrowedFd<'_>,

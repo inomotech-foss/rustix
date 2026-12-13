@@ -131,3 +131,74 @@ fn test_truncated_scm_rights() {
     // Dropping the buffer drains it again; that shouldn't panic either.
     drop(cmsg_buffer);
 }
+
+/// Test that `recvmsg` reports dropped packets with `SO_RXQ_OVFL`.
+#[cfg(linux_kernel)]
+#[test]
+fn test_rxq_ovfl() {
+    use rustix::io::{Errno, IoSliceMut};
+    use rustix::net::sockopt::Timeout;
+    use rustix::net::{
+        bind, getsockname, recv, recvmsg, sendto, socket, sockopt, AddressFamily,
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendFlags, SocketType,
+    };
+    use std::mem::MaybeUninit;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::time::Duration;
+
+    /// The number of packets to send, far more than the receive buffer holds.
+    const NUM_PACKETS: u32 = 64;
+
+    crate::init();
+
+    let recv_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    bind(&recv_sock, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = getsockname(&recv_sock).unwrap();
+    sockopt::set_socket_recv_buffer_size(&recv_sock, 0).unwrap();
+    match sockopt::set_socket_rxq_ovfl(&recv_sock, true) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+
+    let send_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    let packet = [0_u8; 1024];
+    for _ in 0..NUM_PACKETS {
+        sendto(&send_sock, &packet, SendFlags::empty(), &addr).unwrap();
+    }
+
+    // The packets queued before the first drop have no drop count.
+    let mut buffer = [0_u8; 1024];
+    loop {
+        match recv(&recv_sock, &mut buffer, RecvFlags::DONTWAIT) {
+            Ok(_) => {}
+            Err(Errno::AGAIN) => break,
+            Err(err) => panic!("{err}"),
+        }
+    }
+
+    // Later packets carry the drop count. Delivery can lag behind `sendto`,
+    // so older packets may arrive first.
+    sendto(&send_sock, &packet, SendFlags::empty(), &addr).unwrap();
+    sockopt::set_socket_timeout(&recv_sock, Timeout::Recv, Some(Duration::from_secs(5))).unwrap();
+    let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(RxqOvfl(1))];
+    let drops = loop {
+        let mut cmsg_buffer = RecvAncillaryBuffer::new(cmsg_space.as_mut_slice());
+        recvmsg(
+            &recv_sock,
+            &mut [IoSliceMut::new(&mut buffer)],
+            &mut cmsg_buffer,
+            RecvFlags::empty(),
+        )
+        .expect("no SO_RXQ_OVFL message");
+        let drops = cmsg_buffer.drain().find_map(|msg| match msg {
+            RecvAncillaryMessage::RxqOvfl(drops) => Some(drops),
+            _ => None,
+        });
+        if let Some(drops) = drops {
+            break drops;
+        }
+    };
+    assert!((1..NUM_PACKETS).contains(&drops), "{drops}");
+}
