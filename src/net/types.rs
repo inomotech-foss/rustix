@@ -1301,7 +1301,7 @@ pub mod netlink {
 /// `CAN_*` constants and CAN socket addresses.
 #[cfg(linux_raw_dep)]
 pub mod can {
-    use super::{new_raw_protocol, Protocol};
+    use super::{bitflags, new_raw_protocol, Protocol};
     use crate::backend::c;
     use crate::io::Errno;
     use crate::net::addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque};
@@ -1638,6 +1638,194 @@ pub mod can {
                 Self::Raw { interface_index }
             })
         }
+    }
+
+    /// `CAN_INV_FILTER`
+    pub const INV_FILTER: u32 = c::CAN_INV_FILTER;
+
+    /// `CAN_RAW_FILTER_MAX`
+    pub const RAW_FILTER_MAX: usize = c::CAN_RAW_FILTER_MAX as usize;
+
+    /// A receive filter for [`RAW`] sockets.
+    ///
+    /// A frame passes the filter if the bits of its raw `canid_t` that are
+    /// set in the mask equal those of the filter ID. The constructors match
+    /// the ID format and ignore whether a frame is a data or remote frame.
+    ///
+    /// ABI compatible with `struct can_filter`.
+    ///
+    /// # References
+    ///  - [Linux]
+    ///
+    /// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-filter
+    #[repr(C)]
+    #[derive(Copy, Clone, PartialEq, Eq, Hash)]
+    pub struct CanFilter {
+        id: u32,
+        mask: u32,
+    }
+
+    const _: () = assert!(
+        size_of::<CanFilter>() == size_of::<c::can_filter>()
+            && align_of::<CanFilter>() == align_of::<c::can_filter>()
+    );
+
+    impl CanFilter {
+        /// A filter that passes all frames.
+        pub const ALL: Self = Self { id: 0, mask: 0 };
+
+        /// Construct a filter that passes frames with the format of `id` and
+        /// the bits of `id` that are set in `mask`.
+        ///
+        /// Mask bits beyond the width of `id` are ignored.
+        #[inline]
+        pub const fn new(id: CanId, mask: u32) -> Self {
+            let width = if id.is_extended() { EFF_MASK } else { SFF_MASK };
+            Self {
+                id: id.as_raw(),
+                mask: (mask & width) | EFF_FLAG,
+            }
+        }
+
+        /// Construct a filter that passes only frames with `id`.
+        #[inline]
+        pub const fn exact(id: CanId) -> Self {
+            Self::new(id, EFF_MASK)
+        }
+
+        /// Construct a filter from a raw `canid_t` ID and mask.
+        #[inline]
+        pub const fn from_raw(id: u32, mask: u32) -> Self {
+            Self { id, mask }
+        }
+
+        /// Return a filter that passes the frames that this one blocks.
+        #[inline]
+        pub const fn inverted(self) -> Self {
+            Self {
+                id: self.id ^ INV_FILTER,
+                mask: self.mask,
+            }
+        }
+
+        /// Return a filter that also requires data frames.
+        ///
+        /// [`inverted`] inverts the whole condition.
+        ///
+        /// [`inverted`]: Self::inverted
+        #[inline]
+        pub const fn only_data(self) -> Self {
+            Self {
+                id: self.id & !RTR_FLAG,
+                mask: self.mask | RTR_FLAG,
+            }
+        }
+
+        /// Return a filter that also requires remote frames.
+        ///
+        /// [`inverted`] inverts the whole condition.
+        ///
+        /// [`inverted`]: Self::inverted
+        #[inline]
+        pub const fn only_remote(self) -> Self {
+            Self {
+                id: self.id | RTR_FLAG,
+                mask: self.mask | RTR_FLAG,
+            }
+        }
+
+        /// Return whether the filter is inverted.
+        #[inline]
+        pub const fn is_inverted(self) -> bool {
+            self.id & INV_FILTER != 0
+        }
+
+        /// Return the raw `canid_t` ID.
+        #[inline]
+        pub const fn raw_id(self) -> u32 {
+            self.id
+        }
+
+        /// Return the raw `canid_t` mask.
+        #[inline]
+        pub const fn raw_mask(self) -> u32 {
+            self.mask
+        }
+    }
+
+    impl fmt::Debug for CanFilter {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("CanFilter")
+                .field("id", &format_args!("{:#x}", self.id))
+                .field("mask", &format_args!("{:#x}", self.mask))
+                .finish()
+        }
+    }
+
+    bitflags! {
+        /// `CAN_ERR_*` error classes for [`set_can_raw_err_filter`].
+        ///
+        /// [`set_can_raw_err_filter`]: crate::net::sockopt::set_can_raw_err_filter
+        #[repr(transparent)]
+        #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+        pub struct CanErrorClass: u32 {
+            /// `CAN_ERR_TX_TIMEOUT`
+            const TX_TIMEOUT = c::CAN_ERR_TX_TIMEOUT;
+            /// `CAN_ERR_LOSTARB`
+            const LOSTARB = c::CAN_ERR_LOSTARB;
+            /// `CAN_ERR_CRTL`
+            const CRTL = c::CAN_ERR_CRTL;
+            /// `CAN_ERR_PROT`
+            const PROT = c::CAN_ERR_PROT;
+            /// `CAN_ERR_TRX`
+            const TRX = c::CAN_ERR_TRX;
+            /// `CAN_ERR_ACK`
+            const ACK = c::CAN_ERR_ACK;
+            /// `CAN_ERR_BUSOFF`
+            const BUSOFF = c::CAN_ERR_BUSOFF;
+            /// `CAN_ERR_BUSERROR`
+            const BUSERROR = c::CAN_ERR_BUSERROR;
+            /// `CAN_ERR_RESTARTED`
+            const RESTARTED = c::CAN_ERR_RESTARTED;
+            /// `CAN_ERR_CNT`
+            const CNT = c::CAN_ERR_CNT;
+
+            /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+            const _ = !0;
+        }
+    }
+
+    bitflags! {
+        /// `CAN_RAW_XL_VCID_*` flags for [`CanRawVcidOptions`].
+        #[repr(transparent)]
+        #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+        pub struct CanRawVcidFlags: u8 {
+            /// `CAN_RAW_XL_VCID_TX_SET`
+            const TX_SET = c::CAN_RAW_XL_VCID_TX_SET as u8;
+            /// `CAN_RAW_XL_VCID_TX_PASS`
+            const TX_PASS = c::CAN_RAW_XL_VCID_TX_PASS as u8;
+            /// `CAN_RAW_XL_VCID_RX_FILTER`
+            const RX_FILTER = c::CAN_RAW_XL_VCID_RX_FILTER as u8;
+
+            /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+            const _ = !0;
+        }
+    }
+
+    /// The virtual CAN network ID options of CAN XL frames for [`RAW`]
+    /// sockets.
+    ///
+    /// Not ABI compatible with `struct can_raw_vcid_options`.
+    #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+    pub struct CanRawVcidOptions {
+        /// The flags.
+        pub flags: CanRawVcidFlags,
+        /// The VCID of transmitted frames with [`CanRawVcidFlags::TX_SET`].
+        pub tx_vcid: u8,
+        /// The VCID to compare received frames with.
+        pub rx_vcid: u8,
+        /// The VCID bits to compare with [`CanRawVcidFlags::RX_FILTER`].
+        pub rx_vcid_mask: u8,
     }
 }
 

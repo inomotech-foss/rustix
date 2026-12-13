@@ -3,6 +3,8 @@
 use super::ext::{in6_addr_new, in_addr_new};
 use crate::backend::c;
 use crate::backend::conv::{borrowed_fd, ret};
+#[cfg(linux_raw_dep)]
+use crate::buffer::Buffer;
 use crate::fd::BorrowedFd;
 #[cfg(feature = "alloc")]
 #[cfg(any(
@@ -13,6 +15,8 @@ use crate::fd::BorrowedFd;
 ))]
 use crate::ffi::CStr;
 use crate::io;
+#[cfg(linux_raw_dep)]
+use crate::net::can::{CanErrorClass, CanFilter, CanRawVcidFlags, CanRawVcidOptions};
 use crate::net::sockopt::Timeout;
 #[cfg(linux_kernel)]
 use crate::net::sockopt::{Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery};
@@ -60,7 +64,6 @@ use crate::net::{Ipv4Addr, Ipv6Addr, SocketType};
 use crate::net::{SocketAddrV6, UCred};
 #[cfg(all(target_os = "linux", feature = "time"))]
 use crate::time::ClockId;
-use crate::utils::as_mut_ptr;
 #[cfg(feature = "alloc")]
 #[cfg(any(
     linux_like,
@@ -118,12 +121,23 @@ fn getsockopt_raw<T>(
     value: &mut MaybeUninit<T>,
     optlen: &mut c::socklen_t,
 ) -> io::Result<()> {
+    getsockopt_raw_slice(fd, level, optname, core::slice::from_mut(value), optlen)
+}
+
+#[inline]
+fn getsockopt_raw_slice<T>(
+    fd: BorrowedFd<'_>,
+    level: i32,
+    optname: i32,
+    value: &mut [MaybeUninit<T>],
+    optlen: &mut c::socklen_t,
+) -> io::Result<()> {
     unsafe {
         ret(c::getsockopt(
             borrowed_fd(fd),
             level,
             optname,
-            as_mut_ptr(value).cast(),
+            value.as_mut_ptr().cast(),
             optlen,
         ))
     }
@@ -1381,6 +1395,176 @@ type RawSocketBool = c::c_int;
 #[repr(transparent)]
 #[derive(Copy, Clone)]
 struct SocketBool(RawSocketBool);
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_filter(fd: BorrowedFd<'_>, filters: &[CanFilter]) -> io::Result<()> {
+    let optlen = core::mem::size_of_val(filters)
+        .try_into()
+        .map_err(|_| io::Errno::INVAL)?;
+    setsockopt_raw(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_FILTER as _,
+        filters.as_ptr(),
+        optlen,
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_filter<Buf: Buffer<CanFilter>>(
+    fd: BorrowedFd<'_>,
+    mut buf: Buf,
+) -> io::Result<Buf::Output> {
+    let (ptr, len) = buf.parts_mut();
+    // The kernel never has more filters, so this keeps `optlen` in range.
+    let len = len.min(c::CAN_RAW_FILTER_MAX as usize);
+    // SAFETY: `parts_mut` returns a buffer with room for `len` filters.
+    let value =
+        unsafe { core::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<CanFilter>>(), len) };
+    let mut optlen = core::mem::size_of_val(value).try_into().unwrap();
+    getsockopt_raw_slice(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_FILTER as _,
+        value,
+        &mut optlen,
+    )?;
+    // SAFETY: The kernel initialized `optlen` bytes of whole filters.
+    Ok(unsafe { buf.assume_init(optlen as usize / size_of::<CanFilter>()) })
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_err_filter(fd: BorrowedFd<'_>, value: CanErrorClass) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_ERR_FILTER as _,
+        value.bits(),
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_err_filter(fd: BorrowedFd<'_>) -> io::Result<CanErrorClass> {
+    let bits: u32 = getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_ERR_FILTER as _)?;
+    Ok(CanErrorClass::from_bits_retain(bits))
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_loopback(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_LOOPBACK as _,
+        from_bool(value),
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_loopback(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_LOOPBACK as _).map(to_bool)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_recv_own_msgs(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_RECV_OWN_MSGS as _,
+        from_bool(value),
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_recv_own_msgs(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_RECV_OWN_MSGS as _).map(to_bool)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_fd_frames(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_FD_FRAMES as _,
+        from_bool(value),
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_fd_frames(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_FD_FRAMES as _).map(to_bool)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_xl_frames(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_XL_FRAMES as _,
+        from_bool(value),
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_xl_frames(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_XL_FRAMES as _).map(to_bool)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_join_filters(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_RAW as _,
+        c::CAN_RAW_JOIN_FILTERS as _,
+        from_bool(value),
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_join_filters(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_JOIN_FILTERS as _).map(to_bool)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_raw_xl_vcid_opts(
+    fd: BorrowedFd<'_>,
+    value: CanRawVcidOptions,
+) -> io::Result<()> {
+    let value = c::can_raw_vcid_options {
+        flags: value.flags.bits(),
+        tx_vcid: value.tx_vcid,
+        rx_vcid: value.rx_vcid,
+        rx_vcid_mask: value.rx_vcid_mask,
+    };
+    setsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_XL_VCID_OPTS as _, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_raw_xl_vcid_opts(fd: BorrowedFd<'_>) -> io::Result<CanRawVcidOptions> {
+    let value: c::can_raw_vcid_options =
+        getsockopt(fd, c::SOL_CAN_RAW as _, c::CAN_RAW_XL_VCID_OPTS as _)?;
+    Ok(CanRawVcidOptions {
+        flags: CanRawVcidFlags::from_bits_retain(value.flags),
+        tx_vcid: value.tx_vcid,
+        rx_vcid: value.rx_vcid,
+        rx_vcid_mask: value.rx_vcid_mask,
+    })
+}
 
 // Convert from a `bool` to a `SocketBool`.
 #[inline]

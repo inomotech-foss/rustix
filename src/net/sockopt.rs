@@ -143,8 +143,12 @@
 #![doc(alias = "getsockopt")]
 #![doc(alias = "setsockopt")]
 
+#[cfg(linux_raw_dep)]
+use crate::buffer::Buffer;
 #[cfg(all(target_os = "linux", feature = "time"))]
 use crate::clockid::ClockId;
+#[cfg(linux_raw_dep)]
+use crate::net::can::{CanErrorClass, CanFilter, CanRawVcidOptions};
 #[cfg(target_os = "linux")]
 use crate::net::xdp::{XdpMmapOffsets, XdpOptionsFlags, XdpStatistics, XdpUmemReg};
 #[cfg(not(any(
@@ -1705,6 +1709,245 @@ pub fn get_txtime<Fd: AsFd>(fd: Fd) -> io::Result<(ClockId, TxTimeFlags)> {
 #[doc(alias = "SO_TXTIME")]
 pub fn set_txtime<Fd: AsFd>(fd: Fd, clockid: ClockId, flags: TxTimeFlags) -> io::Result<()> {
     backend::net::sockopt::set_txtime(fd.as_fd(), clockid, flags)
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FILTER, filters)`
+///
+/// A [`RAW`] socket only receives frames that pass at least one filter, or
+/// all filters with [`set_can_raw_join_filters`]. An empty list blocks all
+/// frames. New sockets have [`CanFilter::ALL`]. Error frames don't use
+/// these filters, see [`set_can_raw_err_filter`].
+///
+/// # References
+///  - [Linux]
+///
+/// [`RAW`]: crate::net::can::RAW
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-filter
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_FILTER")]
+pub fn set_can_raw_filter<Fd: AsFd>(fd: Fd, filters: &[CanFilter]) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_filter(fd.as_fd(), filters)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_FILTER)`
+///
+/// Fails with [`io::Errno::RANGE`] if `buf` is too small for the filter list.
+/// Older kernels return the first filters that fit instead. The list has at
+/// most [`can::RAW_FILTER_MAX`] filters.
+///
+/// # References
+///  - [Linux]
+///
+/// [`can::RAW_FILTER_MAX`]: crate::net::can::RAW_FILTER_MAX
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-filter
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_FILTER")]
+pub fn can_raw_filter<Fd: AsFd, Buf: Buffer<CanFilter>>(
+    fd: Fd,
+    buf: Buf,
+) -> io::Result<Buf::Output> {
+    backend::net::sockopt::can_raw_filter(fd.as_fd(), buf)
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, value)`
+///
+/// A [`RAW`] socket receives error frames of the classes in `value`.
+///
+/// # References
+///  - [Linux]
+///
+/// [`RAW`]: crate::net::can::RAW
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-err-filter
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_ERR_FILTER")]
+pub fn set_can_raw_err_filter<Fd: AsFd>(fd: Fd, value: CanErrorClass) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_err_filter(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-err-filter
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_ERR_FILTER")]
+pub fn can_raw_err_filter<Fd: AsFd>(fd: Fd) -> io::Result<CanErrorClass> {
+    backend::net::sockopt::can_raw_err_filter(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_LOOPBACK, value)`
+///
+/// Whether other sockets on the host receive the frames that this socket
+/// sends. Enabled on new sockets.
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-loopback
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_LOOPBACK")]
+pub fn set_can_raw_loopback<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_loopback(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_LOOPBACK)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-loopback
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_LOOPBACK")]
+pub fn can_raw_loopback<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::can_raw_loopback(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, value)`
+///
+/// Whether the socket receives the frames that it sends. Disabled on new
+/// sockets.
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-recv-own-msgs
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_RECV_OWN_MSGS")]
+pub fn set_can_raw_recv_own_msgs<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_recv_own_msgs(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-recv-own-msgs
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_RECV_OWN_MSGS")]
+pub fn can_raw_recv_own_msgs<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::can_raw_recv_own_msgs(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, value)`
+///
+/// Whether the socket sends and receives CAN FD frames. This fails with
+/// [`io::Errno::INVAL`] for `false` while CAN XL frames are enabled.
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-fd-frames
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_FD_FRAMES")]
+pub fn set_can_raw_fd_frames<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_fd_frames(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-fd-frames
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_FD_FRAMES")]
+pub fn can_raw_fd_frames<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::can_raw_fd_frames(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_XL_FRAMES, value)`
+///
+/// Whether the socket sends and receives CAN XL frames. Enabling them also
+/// enables CAN FD frames.
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-protocol-sockets-with-can-filters-sock-raw
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_XL_FRAMES")]
+pub fn set_can_raw_xl_frames<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_xl_frames(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_XL_FRAMES)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-protocol-sockets-with-can-filters-sock-raw
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_XL_FRAMES")]
+pub fn can_raw_xl_frames<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::can_raw_xl_frames(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_JOIN_FILTERS, value)`
+///
+/// Whether a frame must pass all filters instead of at least one.
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-join-filters
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_JOIN_FILTERS")]
+pub fn set_can_raw_join_filters<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_join_filters(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_JOIN_FILTERS)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-socket-option-can-raw-join-filters
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_JOIN_FILTERS")]
+pub fn can_raw_join_filters<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::can_raw_join_filters(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_RAW, CAN_RAW_XL_VCID_OPTS, value)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-protocol-sockets-with-can-filters-sock-raw
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_XL_VCID_OPTS")]
+pub fn set_can_raw_xl_vcid_opts<Fd: AsFd>(fd: Fd, value: CanRawVcidOptions) -> io::Result<()> {
+    backend::net::sockopt::set_can_raw_xl_vcid_opts(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_RAW, CAN_RAW_XL_VCID_OPTS)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/can.html#raw-protocol-sockets-with-can-filters-sock-raw
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_RAW_XL_VCID_OPTS")]
+pub fn can_raw_xl_vcid_opts<Fd: AsFd>(fd: Fd) -> io::Result<CanRawVcidOptions> {
+    backend::net::sockopt::can_raw_xl_vcid_opts(fd.as_fd())
 }
 
 /// `setsockopt(fd, SOL_XDP, XDP_UMEM_REG, value)`

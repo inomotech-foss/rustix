@@ -1,5 +1,11 @@
+use core::mem::MaybeUninit;
+use rustix::buffer::spare_capacity;
+use rustix::fd::OwnedFd;
 use rustix::io::Errno;
-use rustix::net::can::{self, CanId, SocketAddrCan};
+use rustix::net::can::{
+    self, CanErrorClass, CanFilter, CanId, CanRawVcidFlags, CanRawVcidOptions, SocketAddrCan,
+};
+use rustix::net::sockopt;
 use rustix::net::{
     bind, getsockname, socket_with, AddressFamily, SocketAddrAny, SocketFlags, SocketType,
 };
@@ -139,22 +145,178 @@ fn decode_other_family() {
     );
 }
 
-#[test]
-fn bind_raw() {
-    let socket = match socket_with(
+/// Open a raw CAN socket, or return `None` if the kernel lacks CAN support.
+fn raw_socket() -> Option<OwnedFd> {
+    match socket_with(
         AddressFamily::CAN,
         SocketType::RAW,
         SocketFlags::CLOEXEC,
         Some(can::RAW),
     ) {
-        Ok(socket) => socket,
-        // The kernel may not have CAN support.
-        Err(Errno::AFNOSUPPORT | Errno::PROTONOSUPPORT) => return,
+        Ok(socket) => Some(socket),
+        Err(Errno::AFNOSUPPORT | Errno::PROTONOSUPPORT) => None,
         Err(err) => panic!("{err}"),
+    }
+}
+
+#[test]
+fn bind_raw() {
+    let Some(socket) = raw_socket() else {
+        return;
     };
 
     bind(&socket, &SocketAddrCan::Raw { interface_index: 0 }).unwrap();
     let addr = SocketAddrCan::try_from(getsockname(&socket).unwrap()).unwrap();
     assert_eq!(addr.interface_index(), 0);
     assert!(!matches!(addr, SocketAddrCan::J1939 { .. }));
+}
+
+#[test]
+fn can_filter() {
+    let standard = CanId::standard(0x123).unwrap();
+    let filter = CanFilter::new(standard, 0xffff_ffff);
+    assert_eq!(filter.raw_id(), 0x123);
+    assert_eq!(filter.raw_mask(), can::SFF_MASK | can::EFF_FLAG);
+    assert!(!filter.is_inverted());
+
+    let extended = CanId::extended(0x1234_5678).unwrap();
+    let filter = CanFilter::exact(extended);
+    assert_eq!(filter.raw_id(), 0x1234_5678 | can::EFF_FLAG);
+    assert_eq!(filter.raw_mask(), can::EFF_MASK | can::EFF_FLAG);
+
+    let filter = CanFilter::exact(standard).inverted();
+    assert!(filter.is_inverted());
+    assert_eq!(filter.raw_id(), 0x123 | can::INV_FILTER);
+    assert!(!filter.inverted().is_inverted());
+
+    let data = CanFilter::exact(standard).only_data();
+    assert_eq!(data.raw_id(), 0x123);
+    assert_eq!(data.raw_mask() & can::RTR_FLAG, can::RTR_FLAG);
+    let remote = data.only_remote();
+    assert_eq!(remote.raw_id(), 0x123 | can::RTR_FLAG);
+    assert_eq!(remote.only_data(), data);
+
+    assert_eq!(CanFilter::from_raw(1, 2).raw_id(), 1);
+    assert_eq!(CanFilter::from_raw(1, 2).raw_mask(), 2);
+    assert_eq!(
+        format!("{:?}", CanFilter::exact(standard)),
+        "CanFilter { id: 0x123, mask: 0x800007ff }"
+    );
+}
+
+#[test]
+fn raw_filter() {
+    let Some(socket) = raw_socket() else {
+        return;
+    };
+
+    let mut buf = [MaybeUninit::<CanFilter>::uninit(); 4];
+    let (init, _) = sockopt::can_raw_filter(&socket, &mut buf).unwrap();
+    assert_eq!(init, [CanFilter::ALL]);
+
+    let filters = [
+        CanFilter::exact(CanId::standard(0x123).unwrap()),
+        CanFilter::new(CanId::extended(0x1234_5600).unwrap(), 0x1fff_ff00).inverted(),
+    ];
+    sockopt::set_can_raw_filter(&socket, &filters).unwrap();
+    let (init, _) = sockopt::can_raw_filter(&socket, &mut buf).unwrap();
+    assert_eq!(init, filters);
+
+    let mut small = [CanFilter::ALL; 1];
+    match sockopt::can_raw_filter(&socket, &mut small) {
+        // Older kernels return the first filters that fit.
+        Ok(len) => assert_eq!(small[..len], filters[..1]),
+        Err(err) => assert_eq!(err, Errno::RANGE),
+    }
+
+    let mut all = Vec::with_capacity(can::RAW_FILTER_MAX);
+    let len = sockopt::can_raw_filter(&socket, spare_capacity(&mut all)).unwrap();
+    assert_eq!(len, 2);
+    assert_eq!(all, filters);
+
+    sockopt::set_can_raw_filter(&socket, &[]).unwrap();
+    assert_eq!(sockopt::can_raw_filter(&socket, &mut small).unwrap(), 0);
+}
+
+#[test]
+fn raw_err_filter() {
+    let Some(socket) = raw_socket() else {
+        return;
+    };
+
+    assert_eq!(
+        sockopt::can_raw_err_filter(&socket).unwrap(),
+        CanErrorClass::empty()
+    );
+    let classes = CanErrorClass::BUSOFF | CanErrorClass::CRTL;
+    sockopt::set_can_raw_err_filter(&socket, classes).unwrap();
+    assert_eq!(sockopt::can_raw_err_filter(&socket).unwrap(), classes);
+}
+
+#[test]
+fn raw_bools() {
+    let Some(socket) = raw_socket() else {
+        return;
+    };
+
+    assert!(sockopt::can_raw_loopback(&socket).unwrap());
+    sockopt::set_can_raw_loopback(&socket, false).unwrap();
+    assert!(!sockopt::can_raw_loopback(&socket).unwrap());
+
+    assert!(!sockopt::can_raw_recv_own_msgs(&socket).unwrap());
+    sockopt::set_can_raw_recv_own_msgs(&socket, true).unwrap();
+    assert!(sockopt::can_raw_recv_own_msgs(&socket).unwrap());
+
+    // CAN FD needs Linux 3.6.
+    match sockopt::can_raw_fd_frames(&socket) {
+        Ok(enabled) => assert!(!enabled),
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    sockopt::set_can_raw_fd_frames(&socket, true).unwrap();
+    assert!(sockopt::can_raw_fd_frames(&socket).unwrap());
+
+    // Joined filters need Linux 4.1.
+    match sockopt::can_raw_join_filters(&socket) {
+        Ok(enabled) => assert!(!enabled),
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    sockopt::set_can_raw_join_filters(&socket, true).unwrap();
+    assert!(sockopt::can_raw_join_filters(&socket).unwrap());
+}
+
+#[test]
+fn raw_xl() {
+    let Some(socket) = raw_socket() else {
+        return;
+    };
+
+    // CAN XL needs Linux 6.2.
+    match sockopt::set_can_raw_xl_frames(&socket, true) {
+        Ok(()) => {}
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    assert!(sockopt::can_raw_xl_frames(&socket).unwrap());
+    // Enabling CAN XL frames also enables CAN FD frames.
+    assert!(sockopt::can_raw_fd_frames(&socket).unwrap());
+    assert_eq!(
+        sockopt::set_can_raw_fd_frames(&socket, false).unwrap_err(),
+        Errno::INVAL
+    );
+
+    let options = CanRawVcidOptions {
+        flags: CanRawVcidFlags::TX_SET | CanRawVcidFlags::RX_FILTER,
+        tx_vcid: 1,
+        rx_vcid: 2,
+        rx_vcid_mask: 0xff,
+    };
+    match sockopt::set_can_raw_xl_vcid_opts(&socket, options) {
+        Ok(()) => {}
+        // VCID options need Linux 6.9.
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    assert_eq!(sockopt::can_raw_xl_vcid_opts(&socket).unwrap(), options);
 }
