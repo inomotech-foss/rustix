@@ -6,6 +6,8 @@
 #![cfg_attr(core_c_str, feature(core_c_str))]
 
 mod addr;
+#[cfg(linux_raw_dep)]
+mod can;
 #[cfg(all(unix, not(target_os = "redox")))]
 mod cmsg;
 mod connect_bind_send;

@@ -74,6 +74,11 @@ pub(crate) use linux_raw_sys::{general::open_how, io_uring::*};
 
 #[cfg(feature = "net")]
 pub(crate) use linux_raw_sys::{
+    can::{
+        sockaddr_can, CAN_BCM, CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_ERR_MASK, CAN_ISOTP,
+        CAN_J1939, CAN_RAW, CAN_RTR_FLAG, CAN_SFF_MASK, J1939_IDLE_ADDR, J1939_NO_ADDR,
+        J1939_NO_NAME, J1939_NO_PGN,
+    },
     cmsg_macros::*,
     general::{O_CLOEXEC as SOCK_CLOEXEC, O_NONBLOCK as SOCK_NONBLOCK},
     if_ether::*,

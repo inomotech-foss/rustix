@@ -66,6 +66,14 @@ pub(crate) const ETH_P_MCTP: c_int = linux_raw_sys::if_ether::ETH_P_MCTP as _;
 #[cfg(all(linux_raw_dep, feature = "mount"))]
 pub(crate) const MS_NOSYMFOLLOW: c_ulong = linux_raw_sys::general::MS_NOSYMFOLLOW as _;
 
+// libc lacks the CAN types on Android.
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) use linux_raw_sys::can::{
+    sockaddr_can, CAN_BCM, CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_ERR_MASK, CAN_ISOTP,
+    CAN_J1939, CAN_RAW, CAN_RTR_FLAG, CAN_SFF_MASK, J1939_IDLE_ADDR, J1939_NO_ADDR, J1939_NO_NAME,
+    J1939_NO_PGN,
+};
+
 // TODO: Upstream these.
 #[cfg(all(linux_raw_dep, feature = "termios"))]
 pub(crate) const IUCLC: tcflag_t = linux_raw_sys::general::IUCLC as _;

@@ -1298,6 +1298,349 @@ pub mod netlink {
     }
 }
 
+/// `CAN_*` constants and CAN socket addresses.
+#[cfg(linux_raw_dep)]
+pub mod can {
+    use super::{new_raw_protocol, Protocol};
+    use crate::backend::c;
+    use crate::io::Errno;
+    use crate::net::addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque};
+    use crate::net::{AddressFamily, SocketAddrAny};
+    use crate::utils::as_ptr;
+    use core::fmt;
+    use core::mem::{align_of, size_of, zeroed};
+    use core::ptr;
+
+    /// `CAN_RAW`
+    pub const RAW: Protocol = Protocol(new_raw_protocol(c::CAN_RAW as _));
+    /// `CAN_BCM`
+    pub const BCM: Protocol = Protocol(new_raw_protocol(c::CAN_BCM as _));
+    /// `CAN_ISOTP`
+    pub const ISOTP: Protocol = Protocol(new_raw_protocol(c::CAN_ISOTP as _));
+    /// `CAN_J1939`
+    pub const J1939: Protocol = Protocol(new_raw_protocol(c::CAN_J1939 as _));
+
+    /// `CAN_EFF_FLAG`
+    pub const EFF_FLAG: u32 = c::CAN_EFF_FLAG;
+    /// `CAN_RTR_FLAG`
+    pub const RTR_FLAG: u32 = c::CAN_RTR_FLAG;
+    /// `CAN_ERR_FLAG`
+    pub const ERR_FLAG: u32 = c::CAN_ERR_FLAG;
+    /// `CAN_SFF_MASK`
+    pub const SFF_MASK: u32 = c::CAN_SFF_MASK;
+    /// `CAN_EFF_MASK`
+    pub const EFF_MASK: u32 = c::CAN_EFF_MASK;
+    /// `CAN_ERR_MASK`
+    pub const ERR_MASK: u32 = c::CAN_ERR_MASK;
+
+    /// `J1939_NO_NAME`
+    pub const J1939_NO_NAME: u64 = c::J1939_NO_NAME as u64;
+    /// `J1939_NO_PGN`
+    pub const J1939_NO_PGN: u32 = c::J1939_NO_PGN;
+    /// `J1939_NO_ADDR`
+    pub const J1939_NO_ADDR: u8 = c::J1939_NO_ADDR as u8;
+    /// `J1939_IDLE_ADDR`
+    pub const J1939_IDLE_ADDR: u8 = c::J1939_IDLE_ADDR as u8;
+
+    /// A standard or extended CAN ID.
+    ///
+    /// The raw value is a Linux `canid_t` with [`EFF_FLAG`] set for extended
+    /// IDs and no other flags.
+    #[repr(transparent)]
+    #[derive(Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+    pub struct CanId(u32);
+
+    impl CanId {
+        /// Construct a new standard ID.
+        ///
+        /// Returns `None` if `id` doesn't fit in 11 bits.
+        #[inline]
+        pub const fn standard(id: u32) -> Option<Self> {
+            if id > SFF_MASK {
+                return None;
+            }
+            Some(Self(id))
+        }
+
+        /// Construct a new extended ID.
+        ///
+        /// Returns `None` if `id` doesn't fit in 29 bits.
+        #[inline]
+        pub const fn extended(id: u32) -> Option<Self> {
+            if id > EFF_MASK {
+                return None;
+            }
+            Some(Self(id | EFF_FLAG))
+        }
+
+        /// Construct a new ID from a raw `canid_t`.
+        ///
+        /// Returns `None` if `raw` has flags besides [`EFF_FLAG`] or an ID
+        /// that doesn't fit the format.
+        #[inline]
+        pub const fn from_raw(raw: u32) -> Option<Self> {
+            if raw & EFF_FLAG != 0 {
+                Self::extended(raw & !EFF_FLAG)
+            } else {
+                Self::standard(raw)
+            }
+        }
+
+        /// Construct a new ID from a raw `canid_t` the way the kernel
+        /// sanitizes ISO-TP IDs.
+        ///
+        /// In the broadcast modes, the kernel doesn't check `rx_id` and
+        /// reports it unchanged, so it may have flags or extra bits.
+        #[inline]
+        const fn from_raw_masked(raw: u32) -> Self {
+            if raw & EFF_FLAG != 0 {
+                Self(raw & (EFF_FLAG | EFF_MASK))
+            } else {
+                Self(raw & SFF_MASK)
+            }
+        }
+
+        /// Return the raw `canid_t`.
+        #[inline]
+        pub const fn as_raw(self) -> u32 {
+            self.0
+        }
+
+        /// Return whether this is an extended ID.
+        #[inline]
+        pub const fn is_extended(self) -> bool {
+            self.0 & EFF_FLAG != 0
+        }
+
+        /// Return the ID without the format flag.
+        #[inline]
+        pub const fn id(self) -> u32 {
+            self.0 & EFF_MASK
+        }
+    }
+
+    impl fmt::Debug for CanId {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let name = if self.is_extended() {
+                "Extended"
+            } else {
+                "Standard"
+            };
+            f.debug_tuple(name)
+                .field(&format_args!("{:#x}", self.id()))
+                .finish()
+        }
+    }
+
+    /// The length of a `sockaddr_can` up to the end of `can_ifindex`.
+    ///
+    /// `can_ifindex` follows the 2-byte `can_family` at the alignment of
+    /// `c_int`.
+    const HEADER_LEN: usize = if align_of::<c::c_int>() > 2 {
+        align_of::<c::c_int>()
+    } else {
+        2
+    } + size_of::<c::c_int>();
+
+    /// The length of a `sockaddr_can` up to the end of `can_addr.tp`.
+    ///
+    /// This is the size of `struct sockaddr_can` before Linux 5.4.
+    const ISOTP_LEN: usize = HEADER_LEN + 2 * size_of::<u32>();
+
+    /// The length of a `sockaddr_can` up to the end of `can_addr.j1939`.
+    const J1939_LEN: usize = size_of::<c::sockaddr_can>();
+
+    /// A CAN socket address.
+    ///
+    /// Before Linux 5.4, [`RAW`] and [`BCM`] sockets report an [`IsoTp`]
+    /// address with zero IDs. To support these kernels, a [`Raw`] address also
+    /// passes zero ISO-TP IDs to the kernel.
+    ///
+    /// Not ABI compatible with `struct sockaddr_can`.
+    ///
+    /// [`IsoTp`]: Self::IsoTp
+    /// [`Raw`]: Self::Raw
+    #[derive(Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+    #[non_exhaustive]
+    pub enum SocketAddrCan {
+        /// An address for [`RAW`] and [`BCM`] sockets.
+        Raw {
+            /// The interface index, or 0 for all CAN interfaces.
+            interface_index: u32,
+        },
+        /// An address for [`ISOTP`] sockets.
+        IsoTp {
+            /// The interface index.
+            interface_index: u32,
+            /// The CAN ID of received frames.
+            rx_id: CanId,
+            /// The CAN ID of transmitted frames.
+            tx_id: CanId,
+        },
+        /// An address for [`J1939`] sockets.
+        J1939 {
+            /// The interface index.
+            interface_index: u32,
+            /// The 64-bit ECU name, or [`J1939_NO_NAME`].
+            name: u64,
+            /// The parameter group number, or [`J1939_NO_PGN`].
+            pgn: u32,
+            /// The 8-bit address, or [`J1939_NO_ADDR`].
+            addr: u8,
+        },
+    }
+
+    impl SocketAddrCan {
+        /// Return the interface index.
+        #[inline]
+        pub const fn interface_index(&self) -> u32 {
+            match *self {
+                Self::Raw { interface_index }
+                | Self::IsoTp {
+                    interface_index, ..
+                }
+                | Self::J1939 {
+                    interface_index, ..
+                } => interface_index,
+            }
+        }
+
+        /// Set the interface index.
+        #[inline]
+        pub fn set_interface_index(&mut self, index: u32) {
+            match self {
+                Self::Raw { interface_index }
+                | Self::IsoTp {
+                    interface_index, ..
+                }
+                | Self::J1939 {
+                    interface_index, ..
+                } => *interface_index = index,
+            }
+        }
+    }
+
+    impl fmt::Debug for SocketAddrCan {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match *self {
+                Self::Raw { interface_index } => f
+                    .debug_struct("Raw")
+                    .field("interface_index", &interface_index)
+                    .finish(),
+                Self::IsoTp {
+                    interface_index,
+                    rx_id,
+                    tx_id,
+                } => f
+                    .debug_struct("IsoTp")
+                    .field("interface_index", &interface_index)
+                    .field("rx_id", &rx_id)
+                    .field("tx_id", &tx_id)
+                    .finish(),
+                Self::J1939 {
+                    interface_index,
+                    name,
+                    pgn,
+                    addr,
+                } => f
+                    .debug_struct("J1939")
+                    .field("interface_index", &interface_index)
+                    .field("name", &format_args!("{:#x}", name))
+                    .field("pgn", &format_args!("{:#x}", pgn))
+                    .field("addr", &addr)
+                    .finish(),
+            }
+        }
+    }
+
+    #[allow(unsafe_code)]
+    // SAFETY: `with_sockaddr` calls `f` with a pointer to a zeroed
+    // `sockaddr_can` with `can_family` set, and a length that is at most its
+    // size.
+    unsafe impl SocketAddrArg for SocketAddrCan {
+        unsafe fn with_sockaddr<R>(
+            &self,
+            f: impl FnOnce(*const SocketAddrOpaque, SocketAddrLen) -> R,
+        ) -> R {
+            let mut addr: c::sockaddr_can = zeroed();
+            addr.can_family = c::AF_CAN as _;
+            addr.can_ifindex = self.interface_index() as _;
+            let len = match *self {
+                Self::Raw { .. } => ISOTP_LEN,
+                Self::IsoTp { rx_id, tx_id, .. } => {
+                    addr.can_addr.tp.rx_id = rx_id.as_raw();
+                    addr.can_addr.tp.tx_id = tx_id.as_raw();
+                    ISOTP_LEN
+                }
+                Self::J1939 {
+                    name,
+                    pgn,
+                    addr: j1939_addr,
+                    ..
+                } => {
+                    addr.can_addr.j1939.name = name;
+                    addr.can_addr.j1939.pgn = pgn;
+                    addr.can_addr.j1939.addr = j1939_addr;
+                    J1939_LEN
+                }
+            };
+            f(as_ptr(&addr).cast(), len as SocketAddrLen)
+        }
+    }
+
+    impl From<SocketAddrCan> for SocketAddrAny {
+        #[inline]
+        fn from(from: SocketAddrCan) -> Self {
+            from.as_any()
+        }
+    }
+
+    impl TryFrom<SocketAddrAny> for SocketAddrCan {
+        type Error = Errno;
+
+        #[allow(unsafe_code)]
+        fn try_from(addr: SocketAddrAny) -> Result<Self, Self::Error> {
+            if addr.address_family() != AddressFamily::CAN {
+                return Err(Errno::AFNOSUPPORT);
+            }
+            let len = addr.addr_len() as usize;
+            if len < HEADER_LEN {
+                return Err(Errno::INVAL);
+            }
+            // SAFETY: `addr` holds at least `len` bytes, `decode` has room for
+            // them, and all bit patterns are valid for `sockaddr_can` and its
+            // union fields.
+            let (decode, tp, j1939) = unsafe {
+                let mut decode: c::sockaddr_can = zeroed();
+                ptr::copy_nonoverlapping(
+                    addr.as_ptr().cast::<u8>(),
+                    ptr::addr_of_mut!(decode).cast::<u8>(),
+                    len.min(J1939_LEN),
+                );
+                (decode, decode.can_addr.tp, decode.can_addr.j1939)
+            };
+            let interface_index = decode.can_ifindex as u32;
+            // The kernel only fills in the fields that the protocol uses.
+            Ok(if len >= J1939_LEN {
+                Self::J1939 {
+                    interface_index,
+                    name: j1939.name,
+                    pgn: j1939.pgn,
+                    addr: j1939.addr,
+                }
+            } else if len >= ISOTP_LEN {
+                Self::IsoTp {
+                    interface_index,
+                    rx_id: CanId::from_raw_masked(tp.rx_id),
+                    tx_id: CanId::from_raw_masked(tp.tx_id),
+                }
+            } else {
+                Self::Raw { interface_index }
+            })
+        }
+    }
+}
+
 /// `ETH_P_*` constants.
 // These are translated into 16-bit big-endian form because that's what the
 // [`AddressFamily::PACKET`] address family [expects].
