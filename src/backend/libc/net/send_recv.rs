@@ -146,6 +146,16 @@ bitflags! {
         /// `MSG_ERRQUEUE`
         #[cfg(linux_kernel)]
         const ERRQUEUE = bitcast!(c::MSG_ERRQUEUE);
+        /// `MSG_CONFIRM`
+        ///
+        /// On CAN raw sockets, this socket sent the frame.
+        #[cfg(linux_kernel)]
+        const CONFIRM = bitcast!(c::MSG_CONFIRM);
+        /// `MSG_DONTROUTE`
+        ///
+        /// On CAN raw sockets, a socket on this host sent the frame.
+        #[cfg(linux_kernel)]
+        const DONTROUTE = bitcast!(c::MSG_DONTROUTE);
 
         /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
         const _ = !0;

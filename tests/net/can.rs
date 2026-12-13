@@ -3,12 +3,14 @@ use core::time::Duration;
 use rustix::buffer::spare_capacity;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
+use rustix::io::IoSliceMut;
 use rustix::net::can::{
     self, CanErrorClass, CanFdFlags, CanFilter, CanId, CanIsoTpFcOptions, CanIsoTpFlags,
     CanIsoTpLlOptions, CanIsoTpOptions, CanRawVcidFlags, CanRawVcidOptions, SocketAddrCan,
 };
 use rustix::net::{
-    bind, getsockname, socket_with, AddressFamily, SocketAddrAny, SocketFlags, SocketType,
+    bind, getsockname, recvmsg, send, socket_with, AddressFamily, RecvAncillaryBuffer, RecvFlags,
+    ReturnFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType,
 };
 use rustix::net::{netdevice, sockopt};
 
@@ -157,6 +159,15 @@ fn raw_socket() -> Option<OwnedFd> {
     ) {
         Ok(socket) => Some(socket),
         Err(Errno::AFNOSUPPORT | Errno::PROTONOSUPPORT) => None,
+        Err(err) => panic!("{err}"),
+    }
+}
+
+/// Return the interface index of `vcan0`, or `None` if it doesn't exist.
+fn vcan0_index(socket: &OwnedFd) -> Option<u32> {
+    match netdevice::name_to_index(socket, "vcan0") {
+        Ok(interface_index) => Some(interface_index),
+        Err(Errno::NODEV) => None,
         Err(err) => panic!("{err}"),
     }
 }
@@ -483,10 +494,8 @@ fn isotp_bound() {
     let Some(socket) = isotp_socket() else {
         return;
     };
-    let interface_index = match netdevice::name_to_index(&socket, "vcan0") {
-        Ok(interface_index) => interface_index,
-        Err(Errno::NODEV) => return,
-        Err(err) => panic!("{err}"),
+    let Some(interface_index) = vcan0_index(&socket) else {
+        return;
     };
 
     let addr = SocketAddrCan::IsoTp {
@@ -505,4 +514,42 @@ fn isotp_bound() {
         sockopt::set_can_isotp_opts(&socket, options).unwrap_err(),
         Errno::ISCONN
     );
+}
+
+#[test]
+fn raw_return_flags() {
+    let (Some(sender), Some(receiver)) = (raw_socket(), raw_socket()) else {
+        return;
+    };
+    let Some(interface_index) = vcan0_index(&sender) else {
+        return;
+    };
+    let addr = SocketAddrCan::Raw { interface_index };
+    bind(&sender, &addr).unwrap();
+    bind(&receiver, &addr).unwrap();
+    sockopt::set_can_raw_recv_own_msgs(&sender, true).unwrap();
+
+    // A `struct can_frame` with ID 0x123 and 2 data bytes.
+    let mut frame = [0_u8; 16];
+    frame[..4].copy_from_slice(&0x123_u32.to_ne_bytes());
+    frame[4] = 2;
+    frame[8..10].copy_from_slice(&[0xab, 0xcd]);
+    assert_eq!(send(&sender, &frame, SendFlags::empty()).unwrap(), 16);
+
+    for (socket, flags) in [
+        (&sender, ReturnFlags::CONFIRM | ReturnFlags::DONTROUTE),
+        (&receiver, ReturnFlags::DONTROUTE),
+    ] {
+        let mut buf = [0_u8; 16];
+        let msg = recvmsg(
+            socket,
+            &mut [IoSliceMut::new(&mut buf)],
+            &mut RecvAncillaryBuffer::default(),
+            RecvFlags::empty(),
+        )
+        .unwrap();
+        assert_eq!(msg.bytes, 16);
+        assert_eq!(buf, frame);
+        assert_eq!(msg.flags, flags);
+    }
 }
