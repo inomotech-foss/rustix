@@ -148,7 +148,10 @@ use crate::buffer::Buffer;
 #[cfg(all(target_os = "linux", feature = "time"))]
 use crate::clockid::ClockId;
 #[cfg(linux_raw_dep)]
-use crate::net::can::{CanErrorClass, CanFilter, CanRawVcidOptions};
+use crate::net::can::{
+    CanErrorClass, CanFilter, CanIsoTpFcOptions, CanIsoTpLlOptions, CanIsoTpOptions,
+    CanRawVcidOptions,
+};
 #[cfg(target_os = "linux")]
 use crate::net::xdp::{XdpMmapOffsets, XdpOptionsFlags, XdpStatistics, XdpUmemReg};
 #[cfg(not(any(
@@ -1948,6 +1951,170 @@ pub fn set_can_raw_xl_vcid_opts<Fd: AsFd>(fd: Fd, value: CanRawVcidOptions) -> i
 #[doc(alias = "CAN_RAW_XL_VCID_OPTS")]
 pub fn can_raw_xl_vcid_opts<Fd: AsFd>(fd: Fd) -> io::Result<CanRawVcidOptions> {
     backend::net::sockopt::can_raw_xl_vcid_opts(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_OPTS, value)`
+///
+/// This fails with [`io::Errno::ISCONN`] after [`bind`]. It fails with
+/// [`io::Errno::INVAL`] if `frame_txtime` is 4.294967295 s or longer.
+///
+/// With both broadcast flags, this fails with [`io::Errno::INVAL`] but still
+/// sets the options without [`CanIsoTpFlags::CF_BROADCAST`].
+///
+/// # References
+///  - [Linux]
+///
+/// [`bind`]: crate::net::bind
+/// [`CanIsoTpFlags::CF_BROADCAST`]: crate::net::can::CanIsoTpFlags::CF_BROADCAST
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#general-options
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_OPTS")]
+pub fn set_can_isotp_opts<Fd: AsFd>(fd: Fd, value: CanIsoTpOptions) -> io::Result<()> {
+    backend::net::sockopt::set_can_isotp_opts(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_OPTS)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#general-options
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_OPTS")]
+pub fn can_isotp_opts<Fd: AsFd>(fd: Fd) -> io::Result<CanIsoTpOptions> {
+    backend::net::sockopt::can_isotp_opts(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_RECV_FC, value)`
+///
+/// This fails with [`io::Errno::ISCONN`] after [`bind`].
+///
+/// # References
+///  - [Linux]
+///
+/// [`bind`]: crate::net::bind
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#flow-control-options
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_RECV_FC")]
+pub fn set_can_isotp_recv_fc<Fd: AsFd>(fd: Fd, value: CanIsoTpFcOptions) -> io::Result<()> {
+    backend::net::sockopt::set_can_isotp_recv_fc(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_RECV_FC)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#flow-control-options
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_RECV_FC")]
+pub fn can_isotp_recv_fc<Fd: AsFd>(fd: Fd) -> io::Result<CanIsoTpFcOptions> {
+    backend::net::sockopt::can_isotp_recv_fc(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_TX_STMIN, value)`
+///
+/// The minimum separation time between transmitted frames with
+/// [`CanIsoTpFlags::FORCE_TXSTMIN`]. It replaces the time that the
+/// receiver sends in flow control frames.
+///
+/// This fails with [`io::Errno::ISCONN`] after [`bind`]. It also fails with
+/// [`io::Errno::INVAL`] if `value` is longer than 4.294967295 s.
+///
+/// # References
+///  - [Linux]
+///
+/// [`bind`]: crate::net::bind
+/// [`CanIsoTpFlags::FORCE_TXSTMIN`]: crate::net::can::CanIsoTpFlags::FORCE_TXSTMIN
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#transmission-stmin
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_TX_STMIN")]
+pub fn set_can_isotp_tx_stmin<Fd: AsFd>(fd: Fd, value: Duration) -> io::Result<()> {
+    backend::net::sockopt::set_can_isotp_tx_stmin(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_TX_STMIN)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#transmission-stmin
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_TX_STMIN")]
+pub fn can_isotp_tx_stmin<Fd: AsFd>(fd: Fd) -> io::Result<Duration> {
+    backend::net::sockopt::can_isotp_tx_stmin(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_RX_STMIN, value)`
+///
+/// The minimum separation time between received frames with
+/// [`CanIsoTpFlags::FORCE_RXSTMIN`]. The socket ignores consecutive
+/// frames that arrive sooner.
+///
+/// This fails with [`io::Errno::ISCONN`] after [`bind`]. It also fails with
+/// [`io::Errno::INVAL`] if `value` is longer than 4.294967295 s.
+///
+/// # References
+///  - [Linux]
+///
+/// [`bind`]: crate::net::bind
+/// [`CanIsoTpFlags::FORCE_RXSTMIN`]: crate::net::can::CanIsoTpFlags::FORCE_RXSTMIN
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#reception-stmin
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_RX_STMIN")]
+pub fn set_can_isotp_rx_stmin<Fd: AsFd>(fd: Fd, value: Duration) -> io::Result<()> {
+    backend::net::sockopt::set_can_isotp_rx_stmin(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_RX_STMIN)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#reception-stmin
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_RX_STMIN")]
+pub fn can_isotp_rx_stmin<Fd: AsFd>(fd: Fd) -> io::Result<Duration> {
+    backend::net::sockopt::can_isotp_rx_stmin(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_LL_OPTS, value)`
+///
+/// This fails with [`io::Errno::ISCONN`] after [`bind`]. It also fails with
+/// [`io::Errno::INVAL`] if the options break the rules in
+/// [`CanIsoTpLlOptions`].
+///
+/// # References
+///  - [Linux]
+///
+/// [`bind`]: crate::net::bind
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#link-layer-options
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_LL_OPTS")]
+pub fn set_can_isotp_ll_opts<Fd: AsFd>(fd: Fd, value: CanIsoTpLlOptions) -> io::Result<()> {
+    backend::net::sockopt::set_can_isotp_ll_opts(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, SOL_CAN_ISOTP, CAN_ISOTP_LL_OPTS)`
+///
+/// # References
+///  - [Linux]
+///
+/// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#link-layer-options
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "CAN_ISOTP_LL_OPTS")]
+pub fn can_isotp_ll_opts<Fd: AsFd>(fd: Fd) -> io::Result<CanIsoTpLlOptions> {
+    backend::net::sockopt::can_isotp_ll_opts(fd.as_fd())
 }
 
 /// `setsockopt(fd, SOL_XDP, XDP_UMEM_REG, value)`

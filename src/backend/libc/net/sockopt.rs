@@ -16,7 +16,10 @@ use crate::fd::BorrowedFd;
 use crate::ffi::CStr;
 use crate::io;
 #[cfg(linux_raw_dep)]
-use crate::net::can::{CanErrorClass, CanFilter, CanRawVcidFlags, CanRawVcidOptions};
+use crate::net::can::{
+    CanErrorClass, CanFdFlags, CanFilter, CanIsoTpFcOptions, CanIsoTpFlags, CanIsoTpLlOptions,
+    CanIsoTpOptions, CanRawVcidFlags, CanRawVcidOptions,
+};
 use crate::net::sockopt::Timeout;
 #[cfg(linux_kernel)]
 use crate::net::sockopt::{Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery};
@@ -84,16 +87,17 @@ use alloc::string::String;
 use c::TCP_KEEPALIVE as TCP_KEEPIDLE;
 #[cfg(not(any(apple, target_os = "haiku", target_os = "nto", target_os = "openbsd")))]
 use c::TCP_KEEPIDLE;
+use core::any::TypeId;
 use core::mem::{size_of, MaybeUninit};
 use core::time::Duration;
 #[cfg(all(linux_raw_dep, target_os = "linux"))]
 use linux_raw_sys::xdp::{xdp_mmap_offsets, xdp_statistics, xdp_statistics_v1};
 
 #[inline]
-fn getsockopt<T: Copy>(fd: BorrowedFd<'_>, level: i32, optname: i32) -> io::Result<T> {
+fn getsockopt<T: Copy + 'static>(fd: BorrowedFd<'_>, level: i32, optname: i32) -> io::Result<T> {
     let mut optlen = size_of::<T>().try_into().unwrap();
     debug_assert!(
-        optlen as usize >= size_of::<c::c_int>(),
+        TypeId::of::<T>() != TypeId::of::<bool>(),
         "Socket APIs don't ever use `bool` directly"
     );
 
@@ -144,10 +148,15 @@ fn getsockopt_raw_slice<T>(
 }
 
 #[inline]
-fn setsockopt<T: Copy>(fd: BorrowedFd<'_>, level: i32, optname: i32, value: T) -> io::Result<()> {
+fn setsockopt<T: Copy + 'static>(
+    fd: BorrowedFd<'_>,
+    level: i32,
+    optname: i32,
+    value: T,
+) -> io::Result<()> {
     let optlen = size_of::<T>().try_into().unwrap();
     debug_assert!(
-        optlen as usize >= size_of::<c::c_int>(),
+        TypeId::of::<T>() != TypeId::of::<bool>(),
         "Socket APIs don't ever use `bool` directly"
     );
     setsockopt_raw(fd, level, optname, &value, optlen)
@@ -1564,6 +1573,145 @@ pub(crate) fn can_raw_xl_vcid_opts(fd: BorrowedFd<'_>) -> io::Result<CanRawVcidO
         rx_vcid: value.rx_vcid,
         rx_vcid_mask: value.rx_vcid_mask,
     })
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_isotp_opts(fd: BorrowedFd<'_>, value: CanIsoTpOptions) -> io::Result<()> {
+    let frame_txtime = match value.frame_txtime {
+        None => 0,
+        Some(time) if time.is_zero() => c::CAN_ISOTP_FRAME_TXTIME_ZERO,
+        Some(time) => match duration_to_nanos(time)? {
+            c::CAN_ISOTP_FRAME_TXTIME_ZERO => return Err(io::Errno::INVAL),
+            nanos => nanos,
+        },
+    };
+    let value = c::can_isotp_options {
+        flags: value.flags.bits(),
+        frame_txtime,
+        ext_address: value.ext_address,
+        txpad_content: value.txpad_content,
+        rxpad_content: value.rxpad_content,
+        rx_ext_address: value.rx_ext_address,
+    };
+    setsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_OPTS as _, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_isotp_opts(fd: BorrowedFd<'_>) -> io::Result<CanIsoTpOptions> {
+    let value: c::can_isotp_options =
+        getsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_OPTS as _)?;
+    let frame_txtime = match value.frame_txtime {
+        0 => None,
+        c::CAN_ISOTP_FRAME_TXTIME_ZERO => Some(Duration::ZERO),
+        nanos => Some(Duration::from_nanos(nanos.into())),
+    };
+    Ok(CanIsoTpOptions {
+        flags: CanIsoTpFlags::from_bits_retain(value.flags),
+        frame_txtime,
+        ext_address: value.ext_address,
+        txpad_content: value.txpad_content,
+        rxpad_content: value.rxpad_content,
+        rx_ext_address: value.rx_ext_address,
+    })
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_isotp_recv_fc(
+    fd: BorrowedFd<'_>,
+    value: CanIsoTpFcOptions,
+) -> io::Result<()> {
+    let value = c::can_isotp_fc_options {
+        bs: value.bs,
+        stmin: value.stmin,
+        wftmax: value.wftmax,
+    };
+    setsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_RECV_FC as _, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_isotp_recv_fc(fd: BorrowedFd<'_>) -> io::Result<CanIsoTpFcOptions> {
+    let value: c::can_isotp_fc_options =
+        getsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_RECV_FC as _)?;
+    Ok(CanIsoTpFcOptions {
+        bs: value.bs,
+        stmin: value.stmin,
+        wftmax: value.wftmax,
+    })
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_isotp_tx_stmin(fd: BorrowedFd<'_>, value: Duration) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_ISOTP as _,
+        c::CAN_ISOTP_TX_STMIN as _,
+        duration_to_nanos(value)?,
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_isotp_tx_stmin(fd: BorrowedFd<'_>) -> io::Result<Duration> {
+    let nanos: u32 = getsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_TX_STMIN as _)?;
+    Ok(Duration::from_nanos(nanos.into()))
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_isotp_rx_stmin(fd: BorrowedFd<'_>, value: Duration) -> io::Result<()> {
+    setsockopt(
+        fd,
+        c::SOL_CAN_ISOTP as _,
+        c::CAN_ISOTP_RX_STMIN as _,
+        duration_to_nanos(value)?,
+    )
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_isotp_rx_stmin(fd: BorrowedFd<'_>) -> io::Result<Duration> {
+    let nanos: u32 = getsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_RX_STMIN as _)?;
+    Ok(Duration::from_nanos(nanos.into()))
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_can_isotp_ll_opts(
+    fd: BorrowedFd<'_>,
+    value: CanIsoTpLlOptions,
+) -> io::Result<()> {
+    let value = c::can_isotp_ll_options {
+        mtu: value.mtu,
+        tx_dl: value.tx_dl,
+        tx_flags: value.tx_flags.bits(),
+    };
+    setsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_LL_OPTS as _, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn can_isotp_ll_opts(fd: BorrowedFd<'_>) -> io::Result<CanIsoTpLlOptions> {
+    let value: c::can_isotp_ll_options =
+        getsockopt(fd, c::SOL_CAN_ISOTP as _, c::CAN_ISOTP_LL_OPTS as _)?;
+    Ok(CanIsoTpLlOptions {
+        mtu: value.mtu,
+        tx_dl: value.tx_dl,
+        tx_flags: CanFdFlags::from_bits_retain(value.tx_flags),
+    })
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+fn duration_to_nanos(duration: Duration) -> io::Result<u32> {
+    duration
+        .as_nanos()
+        .try_into()
+        .map_err(|_e| io::Errno::INVAL)
 }
 
 // Convert from a `bool` to a `SocketBool`.

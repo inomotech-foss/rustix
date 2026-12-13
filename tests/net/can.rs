@@ -1,14 +1,16 @@
 use core::mem::MaybeUninit;
+use core::time::Duration;
 use rustix::buffer::spare_capacity;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
 use rustix::net::can::{
-    self, CanErrorClass, CanFilter, CanId, CanRawVcidFlags, CanRawVcidOptions, SocketAddrCan,
+    self, CanErrorClass, CanFdFlags, CanFilter, CanId, CanIsoTpFcOptions, CanIsoTpFlags,
+    CanIsoTpLlOptions, CanIsoTpOptions, CanRawVcidFlags, CanRawVcidOptions, SocketAddrCan,
 };
-use rustix::net::sockopt;
 use rustix::net::{
     bind, getsockname, socket_with, AddressFamily, SocketAddrAny, SocketFlags, SocketType,
 };
+use rustix::net::{netdevice, sockopt};
 
 #[track_caller]
 fn round_trip(addr: SocketAddrCan) -> SocketAddrCan {
@@ -319,4 +321,188 @@ fn raw_xl() {
         Err(err) => panic!("{err}"),
     }
     assert_eq!(sockopt::can_raw_xl_vcid_opts(&socket).unwrap(), options);
+}
+
+/// Open an ISO-TP socket, or return `None` if the kernel lacks ISO-TP support.
+fn isotp_socket() -> Option<OwnedFd> {
+    match socket_with(
+        AddressFamily::CAN,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        Some(can::ISOTP),
+    ) {
+        Ok(socket) => Some(socket),
+        Err(Errno::AFNOSUPPORT | Errno::PROTONOSUPPORT) => None,
+        Err(err) => panic!("{err}"),
+    }
+}
+
+#[test]
+fn isotp_opts() {
+    let Some(socket) = isotp_socket() else {
+        return;
+    };
+
+    let mut options = CanIsoTpOptions {
+        flags: CanIsoTpFlags::empty(),
+        frame_txtime: Some(Duration::from_micros(50)),
+        ext_address: 0,
+        txpad_content: 0xcc,
+        rxpad_content: 0xcc,
+        rx_ext_address: 0,
+    };
+    let defaults = sockopt::can_isotp_opts(&socket).unwrap();
+    // Older kernels have no default frame transmission time.
+    if defaults.frame_txtime.is_none() {
+        options.frame_txtime = None;
+    }
+    assert_eq!(defaults, options);
+
+    options.flags = CanIsoTpFlags::EXTEND_ADDR | CanIsoTpFlags::RX_EXT_ADDR;
+    options.frame_txtime = Some(Duration::ZERO);
+    options.ext_address = 0x12;
+    options.txpad_content = 0x55;
+    options.rxpad_content = 0xaa;
+    options.rx_ext_address = 0x34;
+    sockopt::set_can_isotp_opts(&socket, options).unwrap();
+    assert_eq!(sockopt::can_isotp_opts(&socket).unwrap(), options);
+
+    // Without `RX_EXT_ADDR`, the kernel copies `ext_address`.
+    options.flags = CanIsoTpFlags::EXTEND_ADDR;
+    options.frame_txtime = None;
+    sockopt::set_can_isotp_opts(&socket, options).unwrap();
+    options.rx_ext_address = options.ext_address;
+    assert_eq!(sockopt::can_isotp_opts(&socket).unwrap(), options);
+
+    options.frame_txtime = Some(Duration::from_nanos(u64::from(u32::MAX) - 1));
+    sockopt::set_can_isotp_opts(&socket, options).unwrap();
+    assert_eq!(sockopt::can_isotp_opts(&socket).unwrap(), options);
+    options.frame_txtime = Some(Duration::from_nanos(u32::MAX.into()));
+    assert_eq!(
+        sockopt::set_can_isotp_opts(&socket, options).unwrap_err(),
+        Errno::INVAL
+    );
+
+    // The kernel keeps `SF_BROADCAST` when both broadcast flags are set. Older
+    // kernels without `CF_BROADCAST` accept both.
+    options.flags = CanIsoTpFlags::SF_BROADCAST | CanIsoTpFlags::CF_BROADCAST;
+    options.frame_txtime = None;
+    match sockopt::set_can_isotp_opts(&socket, options) {
+        Ok(()) => {}
+        Err(Errno::INVAL) => assert_eq!(
+            sockopt::can_isotp_opts(&socket).unwrap().flags,
+            CanIsoTpFlags::SF_BROADCAST
+        ),
+        Err(err) => panic!("{err}"),
+    }
+}
+
+#[test]
+fn isotp_recv_fc() {
+    let Some(socket) = isotp_socket() else {
+        return;
+    };
+
+    let mut options = CanIsoTpFcOptions {
+        bs: 0,
+        stmin: 0,
+        wftmax: 0,
+    };
+    assert_eq!(sockopt::can_isotp_recv_fc(&socket).unwrap(), options);
+
+    options.bs = 8;
+    options.stmin = 0xf3;
+    options.wftmax = 2;
+    sockopt::set_can_isotp_recv_fc(&socket, options).unwrap();
+    assert_eq!(sockopt::can_isotp_recv_fc(&socket).unwrap(), options);
+}
+
+#[test]
+fn isotp_stmin() {
+    let Some(socket) = isotp_socket() else {
+        return;
+    };
+
+    assert_eq!(
+        sockopt::can_isotp_tx_stmin(&socket).unwrap(),
+        Duration::ZERO
+    );
+    assert_eq!(
+        sockopt::can_isotp_rx_stmin(&socket).unwrap(),
+        Duration::ZERO
+    );
+
+    let time = Duration::from_micros(300);
+    sockopt::set_can_isotp_tx_stmin(&socket, time).unwrap();
+    assert_eq!(sockopt::can_isotp_tx_stmin(&socket).unwrap(), time);
+    sockopt::set_can_isotp_rx_stmin(&socket, 2 * time).unwrap();
+    assert_eq!(sockopt::can_isotp_rx_stmin(&socket).unwrap(), 2 * time);
+
+    let max = Duration::from_nanos(u32::MAX.into());
+    sockopt::set_can_isotp_tx_stmin(&socket, max).unwrap();
+    assert_eq!(sockopt::can_isotp_tx_stmin(&socket).unwrap(), max);
+    let too_long = max + Duration::from_nanos(1);
+    assert_eq!(
+        sockopt::set_can_isotp_tx_stmin(&socket, too_long).unwrap_err(),
+        Errno::INVAL
+    );
+    assert_eq!(
+        sockopt::set_can_isotp_rx_stmin(&socket, too_long).unwrap_err(),
+        Errno::INVAL
+    );
+}
+
+#[test]
+fn isotp_ll_opts() {
+    let Some(socket) = isotp_socket() else {
+        return;
+    };
+
+    let mut options = CanIsoTpLlOptions {
+        mtu: can::MTU,
+        tx_dl: 8,
+        tx_flags: CanFdFlags::empty(),
+    };
+    assert_eq!(sockopt::can_isotp_ll_opts(&socket).unwrap(), options);
+
+    options.tx_dl = 12;
+    assert_eq!(
+        sockopt::set_can_isotp_ll_opts(&socket, options).unwrap_err(),
+        Errno::INVAL
+    );
+
+    options.mtu = can::FD_MTU;
+    options.tx_dl = 64;
+    options.tx_flags = CanFdFlags::BRS;
+    sockopt::set_can_isotp_ll_opts(&socket, options).unwrap();
+    assert_eq!(sockopt::can_isotp_ll_opts(&socket).unwrap(), options);
+}
+
+#[test]
+fn isotp_bound() {
+    let Some(socket) = isotp_socket() else {
+        return;
+    };
+    let interface_index = match netdevice::name_to_index(&socket, "vcan0") {
+        Ok(interface_index) => interface_index,
+        Err(Errno::NODEV) => return,
+        Err(err) => panic!("{err}"),
+    };
+
+    let addr = SocketAddrCan::IsoTp {
+        interface_index,
+        rx_id: CanId::standard(0x7e8).unwrap(),
+        tx_id: CanId::standard(0x7e0).unwrap(),
+    };
+    bind(&socket, &addr).unwrap();
+    assert_eq!(
+        SocketAddrCan::try_from(getsockname(&socket).unwrap()).unwrap(),
+        addr
+    );
+
+    let options = sockopt::can_isotp_opts(&socket).unwrap();
+    assert_eq!(
+        sockopt::set_can_isotp_opts(&socket, options).unwrap_err(),
+        Errno::ISCONN
+    );
 }

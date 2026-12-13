@@ -1310,6 +1310,7 @@ pub mod can {
     use core::fmt;
     use core::mem::{align_of, size_of, zeroed};
     use core::ptr;
+    use core::time::Duration;
 
     /// `CAN_RAW`
     pub const RAW: Protocol = Protocol(new_raw_protocol(c::CAN_RAW as _));
@@ -1826,6 +1827,140 @@ pub mod can {
         pub rx_vcid: u8,
         /// The VCID bits to compare with [`CanRawVcidFlags::RX_FILTER`].
         pub rx_vcid_mask: u8,
+    }
+
+    /// `CAN_MTU`
+    pub const MTU: u8 = size_of::<c::can_frame>() as u8;
+    /// `CANFD_MTU`
+    pub const FD_MTU: u8 = size_of::<c::canfd_frame>() as u8;
+
+    bitflags! {
+        /// `CANFD_*` flags of CAN FD frames.
+        #[repr(transparent)]
+        #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+        pub struct CanFdFlags: u8 {
+            /// `CANFD_BRS`
+            const BRS = c::CANFD_BRS as u8;
+            /// `CANFD_ESI`
+            const ESI = c::CANFD_ESI as u8;
+            /// `CANFD_FDF`
+            const FDF = c::CANFD_FDF as u8;
+
+            /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+            const _ = !0;
+        }
+    }
+
+    bitflags! {
+        /// `CAN_ISOTP_*` flags for [`CanIsoTpOptions`].
+        #[repr(transparent)]
+        #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+        pub struct CanIsoTpFlags: u32 {
+            /// `CAN_ISOTP_LISTEN_MODE`
+            const LISTEN_MODE = c::CAN_ISOTP_LISTEN_MODE;
+            /// `CAN_ISOTP_EXTEND_ADDR`
+            const EXTEND_ADDR = c::CAN_ISOTP_EXTEND_ADDR;
+            /// `CAN_ISOTP_TX_PADDING`
+            const TX_PADDING = c::CAN_ISOTP_TX_PADDING;
+            /// `CAN_ISOTP_RX_PADDING`
+            const RX_PADDING = c::CAN_ISOTP_RX_PADDING;
+            /// `CAN_ISOTP_CHK_PAD_LEN`
+            const CHK_PAD_LEN = c::CAN_ISOTP_CHK_PAD_LEN;
+            /// `CAN_ISOTP_CHK_PAD_DATA`
+            const CHK_PAD_DATA = c::CAN_ISOTP_CHK_PAD_DATA;
+            /// `CAN_ISOTP_HALF_DUPLEX`
+            const HALF_DUPLEX = c::CAN_ISOTP_HALF_DUPLEX;
+            /// `CAN_ISOTP_FORCE_TXSTMIN`
+            const FORCE_TXSTMIN = c::CAN_ISOTP_FORCE_TXSTMIN;
+            /// `CAN_ISOTP_FORCE_RXSTMIN`
+            const FORCE_RXSTMIN = c::CAN_ISOTP_FORCE_RXSTMIN;
+            /// `CAN_ISOTP_RX_EXT_ADDR`
+            const RX_EXT_ADDR = c::CAN_ISOTP_RX_EXT_ADDR;
+            /// `CAN_ISOTP_WAIT_TX_DONE`
+            const WAIT_TX_DONE = c::CAN_ISOTP_WAIT_TX_DONE;
+            /// `CAN_ISOTP_SF_BROADCAST`
+            const SF_BROADCAST = c::CAN_ISOTP_SF_BROADCAST;
+            /// `CAN_ISOTP_CF_BROADCAST`
+            const CF_BROADCAST = c::CAN_ISOTP_CF_BROADCAST;
+            /// `CAN_ISOTP_DYN_FC_PARMS`
+            const DYN_FC_PARMS = c::CAN_ISOTP_DYN_FC_PARMS;
+
+            /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+            const _ = !0;
+        }
+    }
+
+    /// The general options of [`ISOTP`] sockets.
+    ///
+    /// Not ABI compatible with `struct can_isotp_options`.
+    ///
+    /// # References
+    ///  - [Linux]
+    ///
+    /// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#general-options
+    #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+    pub struct CanIsoTpOptions {
+        /// The flags.
+        pub flags: CanIsoTpFlags,
+        /// The time to transmit a frame (N_As/N_Ar).
+        ///
+        /// When setting, `None` keeps the current time. When getting, `None`
+        /// means that the last set call passed `None`. Older kernels read
+        /// `Some(Duration::ZERO)` as about 4.3 s.
+        pub frame_txtime: Option<Duration>,
+        /// The extended address with [`CanIsoTpFlags::EXTEND_ADDR`].
+        pub ext_address: u8,
+        /// The padding byte of transmitted frames with
+        /// [`CanIsoTpFlags::TX_PADDING`].
+        pub txpad_content: u8,
+        /// The padding byte of received frames with
+        /// [`CanIsoTpFlags::RX_PADDING`].
+        pub rxpad_content: u8,
+        /// The extended address of received frames with
+        /// [`CanIsoTpFlags::RX_EXT_ADDR`]. Without the flag, the kernel sets
+        /// it to `ext_address`.
+        pub rx_ext_address: u8,
+    }
+
+    /// The flow control options that [`ISOTP`] sockets send when receiving.
+    ///
+    /// Not ABI compatible with `struct can_isotp_fc_options`.
+    ///
+    /// # References
+    ///  - [Linux]
+    ///
+    /// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#flow-control-options
+    #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+    pub struct CanIsoTpFcOptions {
+        /// The block size. 0 lets the sender send all consecutive frames
+        /// without another flow control frame.
+        pub bs: u8,
+        /// The minimum separation time between frames in the ISO 15765-2
+        /// encoding. `0x00..=0x7f` is 0 to 127 ms and `0xf1..=0xf9` is 100
+        /// to 900 us.
+        pub stmin: u8,
+        /// The maximum number of wait frames. Linux doesn't use this value.
+        pub wftmax: u8,
+    }
+
+    /// The link layer options of [`ISOTP`] sockets.
+    ///
+    /// Not ABI compatible with `struct can_isotp_ll_options`.
+    ///
+    /// # References
+    ///  - [Linux]
+    ///
+    /// [Linux]: https://docs.kernel.org/networking/iso15765-2.html#link-layer-options
+    #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+    pub struct CanIsoTpLlOptions {
+        /// The frame type, [`MTU`] for classical CAN or [`FD_MTU`] for CAN
+        /// FD.
+        pub mtu: u8,
+        /// The maximum data length of transmitted frames. This is 8, 12, 16,
+        /// 20, 24, 32, 48 or 64. Values above 8 need [`FD_MTU`].
+        pub tx_dl: u8,
+        /// The flags of transmitted frames. These need [`FD_MTU`].
+        pub tx_flags: CanFdFlags,
     }
 }
 
