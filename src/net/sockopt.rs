@@ -182,6 +182,8 @@ use crate::net::Protocol;
 use crate::net::SocketAddrV4;
 #[cfg(linux_kernel)]
 use crate::net::SocketAddrV6;
+#[cfg(linux_raw_dep)]
+use crate::net::TimestampingFlags;
 #[cfg(all(target_os = "linux", feature = "time"))]
 use crate::net::TxTimeFlags;
 use crate::net::{Ipv4Addr, Ipv6Addr, SocketType};
@@ -507,6 +509,53 @@ pub fn set_socket_timestampns<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
 #[doc(alias = "SO_TIMESTAMPNS")]
 pub fn socket_timestampns<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
     backend::net::sockopt::socket_timestampns(fd.as_fd())
+}
+
+/// `setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPING, so_timestamping { flags, bind_phc })`
+///
+/// Set which timestamps the socket records and reports. The `TX_*` and `RX_*`
+/// flags record timestamps. `SOFTWARE` and `RAW_HARDWARE` report them.
+/// [`recvmsg`] reports them in [`RecvAncillaryMessage::ScmTimestamping`].
+/// Transmit timestamps arrive on the error queue. Read them with
+/// [`RecvFlags::ERRQUEUE`].
+///
+/// `bind_phc` is the index of a PTP virtual clock for hardware timestamps.
+/// Linux only uses it with [`TimestampingFlags::BIND_PHC`].
+///
+/// See the [module-level documentation] for more.
+///
+/// # References
+///  - [Linux]
+///
+/// [`recvmsg`]: crate::net::recvmsg
+/// [`RecvAncillaryMessage::ScmTimestamping`]: crate::net::RecvAncillaryMessage::ScmTimestamping
+/// [`RecvFlags::ERRQUEUE`]: crate::net::RecvFlags::ERRQUEUE
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+/// [Linux]: https://docs.kernel.org/networking/timestamping.html
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "SO_TIMESTAMPING")]
+pub fn set_socket_timestamping<Fd: AsFd>(
+    fd: Fd,
+    flags: TimestampingFlags,
+    bind_phc: u32,
+) -> io::Result<()> {
+    backend::net::sockopt::set_socket_timestamping(fd.as_fd(), flags, bind_phc)
+}
+
+/// `getsockopt(fd, SOL_SOCKET, SO_TIMESTAMPING)`
+///
+/// Returns the flags and the `bind_phc` index. Linux before 5.14 always
+/// returns 0 for the index.
+///
+/// See the [module-level documentation] for more.
+///
+/// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
+#[cfg(linux_raw_dep)]
+#[inline]
+#[doc(alias = "SO_TIMESTAMPING")]
+pub fn socket_timestamping<Fd: AsFd>(fd: Fd) -> io::Result<(TimestampingFlags, u32)> {
+    backend::net::sockopt::socket_timestamping(fd.as_fd())
 }
 
 /// `setsockopt(fd, SOL_SOCKET, id, value)`—Set the sending or receiving

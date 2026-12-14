@@ -11,6 +11,8 @@ use crate::net::addr::SocketAddrArg;
 #[cfg(linux_kernel)]
 use crate::net::UCred;
 #[cfg(linux_raw_dep)]
+use crate::net::{ScmTimestamping, ScmTsPktinfo, TimestampingFlags};
+#[cfg(linux_raw_dep)]
 use crate::timespec::{Nsecs, Secs, Timespec};
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
@@ -88,6 +90,21 @@ macro_rules! cmsg_space {
             $len * 2 * ::core::mem::size_of::<::core::primitive::u64>(),
         )
     };
+    (ScmTimestamping($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * 6 * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
+    (ScmTimestampingPktinfo($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * 4 * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
+    (Timestamping($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
 
     // Combo Rules
     ($firstid:ident($firstex:expr), $($restid:ident($restex:expr)),*) => {{
@@ -134,6 +151,21 @@ macro_rules! cmsg_aligned_space {
     (ScmTimestampns($len:expr)) => {
         $crate::net::__cmsg_aligned_space(
             $len * 2 * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
+    (ScmTimestamping($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * 6 * ::core::mem::size_of::<::core::primitive::u64>(),
+        )
+    };
+    (ScmTimestampingPktinfo($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * 4 * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
+    (Timestamping($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * ::core::mem::size_of::<::core::primitive::u32>(),
         )
     };
 
@@ -187,6 +219,14 @@ pub enum SendAncillaryMessage<'slice, 'fd> {
     #[cfg(target_os = "linux")]
     #[doc(alias = "SCM_TXTIME")]
     TxTime(u64),
+    /// Replace the `TX_*` flags of [`set_socket_timestamping`] for this
+    /// packet. Other flags fail with [`io::Errno::INVAL`]. The socket still
+    /// needs `SOFTWARE` or `RAW_HARDWARE` to report the timestamps.
+    ///
+    /// [`set_socket_timestamping`]: crate::net::sockopt::set_socket_timestamping
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "SO_TIMESTAMPING")]
+    Timestamping(TimestampingFlags),
 }
 
 impl SendAncillaryMessage<'_, '_> {
@@ -201,6 +241,8 @@ impl SendAncillaryMessage<'_, '_> {
             Self::ScmCredentials(_) => cmsg_space!(ScmCredentials(1)),
             #[cfg(target_os = "linux")]
             Self::TxTime(_) => cmsg_space!(TxTime(1)),
+            #[cfg(linux_raw_dep)]
+            Self::Timestamping(_) => cmsg_space!(Timestamping(1)),
         }
     }
 }
@@ -242,6 +284,24 @@ pub enum RecvAncillaryMessage<'a> {
     #[cfg(linux_raw_dep)]
     #[doc(alias = "SCM_TIMESTAMPNS")]
     ScmTimestampns(Timespec),
+    /// Timestamps of a received packet, or of a sent packet on the error
+    /// queue. Enable them with [`set_socket_timestamping`].
+    ///
+    /// [`set_socket_timestamping`]: crate::net::sockopt::set_socket_timestamping
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "SCM_TIMESTAMPING")]
+    ScmTimestamping(ScmTimestamping),
+    /// Information about the packet of a hardware receive timestamp. Enable
+    /// it with [`TimestampingFlags::OPT_PKTINFO`].
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "SCM_TIMESTAMPING_PKTINFO")]
+    ScmTimestampingPktinfo(ScmTsPktinfo),
+    /// Statistics for a transmit timestamp on the error queue, as netlink
+    /// attributes. Enable them with [`TimestampingFlags::OPT_STATS`] and
+    /// [`TimestampingFlags::OPT_TSONLY`].
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "SCM_TIMESTAMPING_OPT_STATS")]
+    ScmTimestampingOptStats(&'a [u8]),
 }
 
 /// Buffer for sending ancillary messages with [`sendmsg`] and
@@ -375,6 +435,14 @@ impl<'buf, 'slice, 'fd> SendAncillaryBuffer<'buf, 'slice, 'fd> {
                     slice::from_raw_parts(addr_of!(tx_time).cast::<u8>(), size_of_val(&tx_time))
                 };
                 self.push_ancillary(tx_time_bytes, c::SOL_SOCKET as _, c::SO_TXTIME as _)
+            }
+            #[cfg(linux_raw_dep)]
+            SendAncillaryMessage::Timestamping(flags) => {
+                let flags = flags.bits();
+                let flags_bytes = unsafe {
+                    slice::from_raw_parts(addr_of!(flags).cast::<u8>(), size_of_val(&flags))
+                };
+                self.push_ancillary(flags_bytes, c::SOL_SOCKET as _, c::SO_TIMESTAMPING_OLD as _)
             }
         }
     }
@@ -704,6 +772,60 @@ impl<'buf> AncillaryDrain<'buf> {
                     } else {
                         None
                     }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SO_TIMESTAMPING_OLD) => {
+                    if payload_len >= size_of::<c::scm_timestamping>() {
+                        let [sw, _, hw] = payload.cast::<c::scm_timestamping>().read_unaligned().ts;
+                        Some(RecvAncillaryMessage::ScmTimestamping(ScmTimestamping::new(
+                            Timespec {
+                                tv_sec: sw.tv_sec as Secs,
+                                tv_nsec: sw.tv_nsec as Nsecs,
+                            },
+                            Timespec {
+                                tv_sec: hw.tv_sec as Secs,
+                                tv_nsec: hw.tv_nsec as Nsecs,
+                            },
+                        )))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SO_TIMESTAMPING_NEW) => {
+                    if payload_len >= size_of::<c::scm_timestamping64>() {
+                        let [sw, _, hw] =
+                            payload.cast::<c::scm_timestamping64>().read_unaligned().ts;
+                        Some(RecvAncillaryMessage::ScmTimestamping(ScmTimestamping::new(
+                            Timespec {
+                                tv_sec: sw.tv_sec as Secs,
+                                tv_nsec: sw.tv_nsec as Nsecs,
+                            },
+                            Timespec {
+                                tv_sec: hw.tv_sec as Secs,
+                                tv_nsec: hw.tv_nsec as Nsecs,
+                            },
+                        )))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SCM_TIMESTAMPING_PKTINFO) => {
+                    if payload_len >= size_of::<c::scm_ts_pktinfo>() {
+                        let info = payload.cast::<c::scm_ts_pktinfo>().read_unaligned();
+                        Some(RecvAncillaryMessage::ScmTimestampingPktinfo(ScmTsPktinfo {
+                            if_index: info.if_index,
+                            pkt_length: info.pkt_length,
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(linux_raw_dep)]
+                (c::SOL_SOCKET, c::SCM_TIMESTAMPING_OPT_STATS) => {
+                    let stats: &'buf [u8] = slice::from_raw_parts(payload, payload_len);
+                    Some(RecvAncillaryMessage::ScmTimestampingOptStats(stats))
                 }
                 _ => None,
             }

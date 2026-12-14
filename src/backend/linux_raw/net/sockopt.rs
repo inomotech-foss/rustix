@@ -23,6 +23,8 @@ use crate::net::can::{
 use crate::net::sockopt::{Ipv4PathMtuDiscovery, Ipv6PathMtuDiscovery, Timeout};
 #[cfg(target_os = "linux")]
 use crate::net::xdp::{XdpMmapOffsets, XdpOptionsFlags, XdpRingOffset, XdpStatistics, XdpUmemReg};
+#[cfg(linux_raw_dep)]
+use crate::net::TimestampingFlags;
 #[cfg(all(target_os = "linux", feature = "time"))]
 use crate::net::TxTimeFlags;
 use crate::net::{
@@ -236,50 +238,109 @@ pub(crate) fn socket_rxq_ovfl(fd: BorrowedFd<'_>) -> io::Result<bool> {
 #[cfg(linux_raw_dep)]
 #[inline]
 pub(crate) fn set_socket_timestamp(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
-    set_bool_new_old(fd, c::SO_TIMESTAMP_NEW, c::SO_TIMESTAMP_OLD, value)
+    setsockopt_timestamp(
+        fd,
+        c::SO_TIMESTAMP_NEW,
+        c::SO_TIMESTAMP_OLD,
+        from_bool(value),
+    )
 }
 
 #[cfg(linux_raw_dep)]
 #[inline]
 pub(crate) fn socket_timestamp(fd: BorrowedFd<'_>) -> io::Result<bool> {
     // `SO_TIMESTAMP_NEW` also reports `true` when `SO_TIMESTAMPNS` is enabled.
-    Ok(get_bool_new_old(fd, c::SO_TIMESTAMP_NEW, c::SO_TIMESTAMP_OLD)? && !socket_timestampns(fd)?)
+    Ok(
+        getsockopt_timestamp_bool(fd, c::SO_TIMESTAMP_NEW, c::SO_TIMESTAMP_OLD)?
+            && !socket_timestampns(fd)?,
+    )
 }
 
 #[cfg(linux_raw_dep)]
 #[inline]
 pub(crate) fn set_socket_timestampns(fd: BorrowedFd<'_>, value: bool) -> io::Result<()> {
-    set_bool_new_old(fd, c::SO_TIMESTAMPNS_NEW, c::SO_TIMESTAMPNS_OLD, value)
+    setsockopt_timestamp(
+        fd,
+        c::SO_TIMESTAMPNS_NEW,
+        c::SO_TIMESTAMPNS_OLD,
+        from_bool(value),
+    )
 }
 
 #[cfg(linux_raw_dep)]
 #[inline]
 pub(crate) fn socket_timestampns(fd: BorrowedFd<'_>) -> io::Result<bool> {
-    get_bool_new_old(fd, c::SO_TIMESTAMPNS_NEW, c::SO_TIMESTAMPNS_OLD)
+    getsockopt_timestamp_bool(fd, c::SO_TIMESTAMPNS_NEW, c::SO_TIMESTAMPNS_OLD)
 }
 
-/// Set a `SOL_SOCKET` option that has a `_NEW` variant since Linux 5.1.
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn set_socket_timestamping(
+    fd: BorrowedFd<'_>,
+    flags: TimestampingFlags,
+    bind_phc: u32,
+) -> io::Result<()> {
+    let value = c::so_timestamping {
+        flags: flags.bits() as _,
+        bind_phc: bind_phc as _,
+    };
+    setsockopt_timestamp(fd, c::SO_TIMESTAMPING_NEW, c::SO_TIMESTAMPING_OLD, value)
+}
+
+#[cfg(linux_raw_dep)]
+#[inline]
+pub(crate) fn socket_timestamping(fd: BorrowedFd<'_>) -> io::Result<(TimestampingFlags, u32)> {
+    // `_OLD` also reports flags that were set with `_NEW`. Linux before 5.14
+    // only writes the flags, so `bind_phc` stays 0.
+    let mut value = MaybeUninit::new(c::so_timestamping {
+        flags: 0,
+        bind_phc: 0,
+    });
+    let mut optlen = size_of::<c::so_timestamping>().try_into().unwrap();
+    getsockopt_raw(
+        fd,
+        c::SOL_SOCKET,
+        c::SO_TIMESTAMPING_OLD,
+        &mut value,
+        &mut optlen,
+    )?;
+    // SAFETY: `value` was initialized above.
+    let value = unsafe { value.assume_init() };
+    Ok((
+        TimestampingFlags::from_bits_retain(value.flags as _),
+        value.bind_phc as _,
+    ))
+}
+
+/// Set a `SOL_SOCKET` timestamp option that has a `_NEW` variant since
+/// Linux 5.1.
 ///
 /// On 64-bit targets, `_OLD` already uses 64-bit time, so use it like libc
-/// does. `_NEW` would also switch `SO_TIMESTAMPING` messages to `_NEW`.
+/// does. `_NEW` would also switch other timestamp messages to `_NEW`.
 #[cfg(linux_raw_dep)]
-fn set_bool_new_old(fd: BorrowedFd<'_>, new: u32, old: u32, value: bool) -> io::Result<()> {
+fn setsockopt_timestamp<T: Copy + 'static>(
+    fd: BorrowedFd<'_>,
+    new: u32,
+    old: u32,
+    value: T,
+) -> io::Result<()> {
     if cfg!(any(
         target_pointer_width = "64",
         all(target_arch = "x86_64", target_pointer_width = "32")
     )) {
-        return setsockopt(fd, c::SOL_SOCKET, old, from_bool(value));
+        return setsockopt(fd, c::SOL_SOCKET, old, value);
     }
-    match setsockopt(fd, c::SOL_SOCKET, new, from_bool(value)) {
-        Err(io::Errno::NOPROTOOPT) => setsockopt(fd, c::SOL_SOCKET, old, from_bool(value)),
+    match setsockopt(fd, c::SOL_SOCKET, new, value) {
+        Err(io::Errno::NOPROTOOPT) => setsockopt(fd, c::SOL_SOCKET, old, value),
         otherwise => otherwise,
     }
 }
 
-/// Get a `SOL_SOCKET` option that has a `_NEW` variant since Linux 5.1. The
-/// `_NEW` variant only reports `true` if it was set with `_NEW`.
+/// Get a `SOL_SOCKET` timestamp option that has a `_NEW` variant since
+/// Linux 5.1. The `_NEW` variant only reports `true` if it was set with
+/// `_NEW`.
 #[cfg(linux_raw_dep)]
-fn get_bool_new_old(fd: BorrowedFd<'_>, new: u32, old: u32) -> io::Result<bool> {
+fn getsockopt_timestamp_bool(fd: BorrowedFd<'_>, new: u32, old: u32) -> io::Result<bool> {
     match getsockopt(fd, c::SOL_SOCKET, new).map(to_bool) {
         Ok(false) | Err(io::Errno::NOPROTOOPT) => getsockopt(fd, c::SOL_SOCKET, old).map(to_bool),
         otherwise => otherwise,

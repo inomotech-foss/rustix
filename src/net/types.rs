@@ -2,6 +2,8 @@
 
 use crate::backend::c;
 use crate::ffi;
+#[cfg(linux_raw_dep)]
+use crate::timespec::Timespec;
 use bitflags::bitflags;
 
 /// A type for holding raw integer socket types.
@@ -2400,6 +2402,94 @@ bitflags! {
         /// `SOF_TXTIME_REPORT_ERRORS`
         const REPORT_ERRORS = bitcast!(c::SOF_TXTIME_REPORT_ERRORS);
     }
+}
+
+#[cfg(linux_raw_dep)]
+bitflags! {
+    /// `SOF_TIMESTAMPING_*` flags for [`set_socket_timestamping`].
+    ///
+    /// [`set_socket_timestamping`]: crate::net::sockopt::set_socket_timestamping
+    #[repr(transparent)]
+    #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+    pub struct TimestampingFlags: u32 {
+        /// `SOF_TIMESTAMPING_TX_HARDWARE`
+        const TX_HARDWARE = c::SOF_TIMESTAMPING_TX_HARDWARE;
+        /// `SOF_TIMESTAMPING_TX_SOFTWARE`
+        const TX_SOFTWARE = c::SOF_TIMESTAMPING_TX_SOFTWARE;
+        /// `SOF_TIMESTAMPING_RX_HARDWARE`
+        const RX_HARDWARE = c::SOF_TIMESTAMPING_RX_HARDWARE;
+        /// `SOF_TIMESTAMPING_RX_SOFTWARE`
+        const RX_SOFTWARE = c::SOF_TIMESTAMPING_RX_SOFTWARE;
+        /// `SOF_TIMESTAMPING_SOFTWARE`
+        const SOFTWARE = c::SOF_TIMESTAMPING_SOFTWARE;
+        /// `SOF_TIMESTAMPING_SYS_HARDWARE`
+        const SYS_HARDWARE = c::SOF_TIMESTAMPING_SYS_HARDWARE;
+        /// `SOF_TIMESTAMPING_RAW_HARDWARE`
+        const RAW_HARDWARE = c::SOF_TIMESTAMPING_RAW_HARDWARE;
+        /// `SOF_TIMESTAMPING_OPT_ID`
+        const OPT_ID = c::SOF_TIMESTAMPING_OPT_ID;
+        /// `SOF_TIMESTAMPING_TX_SCHED`
+        const TX_SCHED = c::SOF_TIMESTAMPING_TX_SCHED;
+        /// `SOF_TIMESTAMPING_TX_ACK`
+        const TX_ACK = c::SOF_TIMESTAMPING_TX_ACK;
+        /// `SOF_TIMESTAMPING_OPT_CMSG`
+        const OPT_CMSG = c::SOF_TIMESTAMPING_OPT_CMSG;
+        /// `SOF_TIMESTAMPING_OPT_TSONLY`
+        const OPT_TSONLY = c::SOF_TIMESTAMPING_OPT_TSONLY;
+        /// `SOF_TIMESTAMPING_OPT_STATS`
+        const OPT_STATS = c::SOF_TIMESTAMPING_OPT_STATS;
+        /// `SOF_TIMESTAMPING_OPT_PKTINFO`
+        const OPT_PKTINFO = c::SOF_TIMESTAMPING_OPT_PKTINFO;
+        /// `SOF_TIMESTAMPING_OPT_TX_SWHW`
+        const OPT_TX_SWHW = c::SOF_TIMESTAMPING_OPT_TX_SWHW;
+        /// `SOF_TIMESTAMPING_BIND_PHC`
+        const BIND_PHC = c::SOF_TIMESTAMPING_BIND_PHC;
+        /// `SOF_TIMESTAMPING_OPT_ID_TCP`
+        const OPT_ID_TCP = c::SOF_TIMESTAMPING_OPT_ID_TCP;
+        /// `SOF_TIMESTAMPING_OPT_RX_FILTER`
+        const OPT_RX_FILTER = c::SOF_TIMESTAMPING_OPT_RX_FILTER;
+        /// `SOF_TIMESTAMPING_TX_COMPLETION`
+        const TX_COMPLETION = c::SOF_TIMESTAMPING_TX_COMPLETION;
+
+        /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+        const _ = !0;
+    }
+}
+
+/// Timestamps from [`RecvAncillaryMessage::ScmTimestamping`].
+///
+/// [`RecvAncillaryMessage::ScmTimestamping`]: crate::net::RecvAncillaryMessage::ScmTimestamping
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub struct ScmTimestamping {
+    /// The software timestamp, from `CLOCK_REALTIME`.
+    pub software: Option<Timespec>,
+    /// The hardware timestamp, from the clock of the network device.
+    pub hardware: Option<Timespec>,
+}
+
+#[cfg(linux_raw_dep)]
+impl ScmTimestamping {
+    /// Linux sets missing timestamps to 0.
+    pub(crate) fn new(software: Timespec, hardware: Timespec) -> Self {
+        let nonzero = |ts: Timespec| (ts != Timespec::default()).then_some(ts);
+        Self {
+            software: nonzero(software),
+            hardware: nonzero(hardware),
+        }
+    }
+}
+
+/// Packet information from [`RecvAncillaryMessage::ScmTimestampingPktinfo`].
+///
+/// [`RecvAncillaryMessage::ScmTimestampingPktinfo`]: crate::net::RecvAncillaryMessage::ScmTimestampingPktinfo
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Default)]
+pub struct ScmTsPktinfo {
+    /// The index of the interface that received the packet.
+    pub if_index: u32,
+    /// The length of the packet, including the link layer header.
+    pub pkt_length: u32,
 }
 
 /// `AF_XDP` related types and constants.

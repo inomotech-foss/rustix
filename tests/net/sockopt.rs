@@ -591,6 +591,44 @@ fn test_socket_timestamp() {
     assert_eq!(sockopt::socket_timestampns(&s), Ok(false));
 }
 
+#[cfg(linux_raw_dep)]
+#[test]
+fn test_socket_timestamping() {
+    use rustix::net::TimestampingFlags;
+
+    crate::init();
+
+    let s = rustix::net::socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+
+    match sockopt::set_socket_timestamping(&s, TimestampingFlags::empty(), 0) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(io::Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+    assert_eq!(
+        sockopt::socket_timestamping(&s),
+        Ok((TimestampingFlags::empty(), 0))
+    );
+    let flags = TimestampingFlags::SOFTWARE
+        | TimestampingFlags::RX_SOFTWARE
+        | TimestampingFlags::TX_SOFTWARE
+        | TimestampingFlags::OPT_ID;
+    sockopt::set_socket_timestamping(&s, flags, 0).unwrap();
+    assert_eq!(sockopt::socket_timestamping(&s), Ok((flags, 0)));
+
+    assert_eq!(
+        sockopt::set_socket_timestamping(&s, TimestampingFlags::from_bits_retain(1 << 31), 0),
+        Err(io::Errno::INVAL)
+    );
+
+    sockopt::set_socket_timestamping(&s, TimestampingFlags::empty(), 0).unwrap();
+    assert_eq!(
+        sockopt::socket_timestamping(&s),
+        Ok((TimestampingFlags::empty(), 0))
+    );
+}
+
 #[cfg(any(linux_kernel, target_os = "cygwin"))]
 #[test]
 fn test_socketopts_ip_mtu() {

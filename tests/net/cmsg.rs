@@ -267,3 +267,143 @@ fn test_timestamp() {
     }
     receive(true);
 }
+
+/// Test that `recvmsg` reports software receive timestamps with
+/// `SO_TIMESTAMPING`.
+#[cfg(linux_raw_dep)]
+#[test]
+fn test_timestamping_rx() {
+    use rustix::io::{Errno, IoSliceMut};
+    use rustix::net::{
+        bind, getsockname, recvmsg, sendto, socket, sockopt, AddressFamily, RecvAncillaryBuffer,
+        RecvAncillaryMessage, RecvFlags, SendFlags, SocketType, TimestampingFlags,
+    };
+    use std::mem::MaybeUninit;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    crate::init();
+
+    let recv_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    bind(&recv_sock, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = getsockname(&recv_sock).unwrap();
+    let flags = TimestampingFlags::SOFTWARE | TimestampingFlags::RX_SOFTWARE;
+    match sockopt::set_socket_timestamping(&recv_sock, flags, 0) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+
+    // Linux enables receive timestamps in the background, so the first
+    // packets may not have one.
+    let send_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    let (before, timestamps, after) = (0..500)
+        .find_map(|_| {
+            let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            sendto(&send_sock, b"x", SendFlags::empty(), &addr).unwrap();
+            let mut buffer = [0_u8; 1];
+            let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmTimestamping(1))];
+            let mut cmsg_buffer = RecvAncillaryBuffer::new(cmsg_space.as_mut_slice());
+            recvmsg(
+                &recv_sock,
+                &mut [IoSliceMut::new(&mut buffer)],
+                &mut cmsg_buffer,
+                RecvFlags::empty(),
+            )
+            .unwrap();
+            let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let timestamps = cmsg_buffer.drain().find_map(|msg| match msg {
+                RecvAncillaryMessage::ScmTimestamping(timestamps) => Some(timestamps),
+                _ => None,
+            });
+            if timestamps.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Some((before, timestamps?, after))
+        })
+        .expect("no SCM_TIMESTAMPING message");
+    assert_eq!(timestamps.hardware, None);
+    let time = timestamps.software.unwrap();
+    let time = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+    assert!(before <= time, "{before:?} {time:?}");
+    assert!(time <= after, "{time:?} {after:?}");
+}
+
+/// Test that sent packets report software transmit timestamps on the error
+/// queue, requested with a `SO_TIMESTAMPING` control message.
+#[cfg(linux_raw_dep)]
+#[test]
+fn test_timestamping_tx() {
+    use rustix::io::{Errno, IoSlice};
+    use rustix::net::{
+        bind, getsockname, recvmsg, sendmsg_addr, socket, sockopt, AddressFamily,
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags, SocketType, TimestampingFlags,
+    };
+    use std::mem::MaybeUninit;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    crate::init();
+
+    let recv_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    bind(&recv_sock, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = getsockname(&recv_sock).unwrap();
+
+    let send_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    let flags = TimestampingFlags::SOFTWARE | TimestampingFlags::OPT_TSONLY;
+    match sockopt::set_socket_timestamping(&send_sock, flags, 0) {
+        Ok(()) => {}
+        // qemu-user doesn't support this option.
+        Err(Errno::NOPROTOOPT) => return,
+        Err(err) => panic!("{err}"),
+    }
+
+    let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut send_space = [MaybeUninit::uninit(); rustix::cmsg_space!(Timestamping(1))];
+    let mut send_buffer = SendAncillaryBuffer::new(send_space.as_mut_slice());
+    assert!(send_buffer.push(SendAncillaryMessage::Timestamping(
+        TimestampingFlags::TX_SOFTWARE
+    )));
+    sendmsg_addr(
+        &send_sock,
+        &addr,
+        &[IoSlice::new(b"x")],
+        &mut send_buffer,
+        SendFlags::empty(),
+    )
+    .unwrap();
+
+    // The error queue message also has an `IP_RECVERR` message.
+    let mut cmsg_space = [MaybeUninit::uninit(); 256];
+    let timestamps = (0..500)
+        .find_map(|_| {
+            let mut cmsg_buffer = RecvAncillaryBuffer::new(cmsg_space.as_mut_slice());
+            match recvmsg(
+                &send_sock,
+                &mut [],
+                &mut cmsg_buffer,
+                RecvFlags::ERRQUEUE | RecvFlags::DONTWAIT,
+            ) {
+                Ok(_) => {}
+                Err(Errno::AGAIN) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    return None;
+                }
+                Err(err) => panic!("{err}"),
+            }
+            cmsg_buffer.drain().find_map(|msg| match msg {
+                RecvAncillaryMessage::ScmTimestamping(timestamps) => Some(timestamps),
+                _ => None,
+            })
+        })
+        .expect("no SCM_TIMESTAMPING message");
+    let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+
+    assert_eq!(timestamps.hardware, None);
+    let time = timestamps.software.unwrap();
+    let time = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+    assert!(before <= time, "{before:?} {time:?}");
+    assert!(time <= after, "{time:?} {after:?}");
+}
