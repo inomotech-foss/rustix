@@ -381,6 +381,14 @@ fn test_sockopts_ipv4() {
         assert!(sockopt::ip_freebind(&s).unwrap());
     }
 
+    // Check the initial value of `IP_RECVERR`, set it, and check it.
+    #[cfg(linux_kernel)]
+    {
+        assert!(!sockopt::ip_recverr(&s).unwrap());
+        sockopt::set_ip_recverr(&s, true).unwrap();
+        assert!(sockopt::ip_recverr(&s).unwrap());
+    }
+
     // Check that we can query `SO_ORIGINAL_DST`.
     #[cfg(any(linux_kernel, target_os = "fuchsia"))]
     {
@@ -507,6 +515,14 @@ fn test_sockopts_ipv6() {
         assert!(!sockopt::ipv6_freebind(&s).unwrap());
         sockopt::set_ipv6_freebind(&s, true).unwrap();
         assert!(sockopt::ipv6_freebind(&s).unwrap());
+    }
+
+    // Check the initial value of `IPV6_RECVERR`, set it, and check it.
+    #[cfg(linux_kernel)]
+    {
+        assert!(!sockopt::ipv6_recverr(&s).unwrap());
+        sockopt::set_ipv6_recverr(&s, true).unwrap();
+        assert!(sockopt::ipv6_recverr(&s).unwrap());
     }
 
     // Check the initial value of `IPV6_TCLASS`, set it, and check it.

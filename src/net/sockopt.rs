@@ -1509,6 +1509,74 @@ pub fn ipv6_freebind<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
     backend::net::sockopt::ipv6_freebind(fd.as_fd())
 }
 
+/// `setsockopt(fd, IPPROTO_IP, IP_RECVERR, value)`
+///
+/// Whether the socket reports extended errors. UDP, ping and raw sockets
+/// queue ICMP errors and local errors on the error queue. Read them with
+/// [`recvmsg`] and [`RecvFlags::ERRQUEUE`]. TCP sockets report ICMP errors
+/// right away as socket errors instead.
+///
+/// Disabling it drops the queued errors. Newer kernels keep queued
+/// timestamps and zerocopy notifications.
+///
+/// See the [module-level documentation] for more.
+///
+/// [`recvmsg`]: crate::net::recvmsg
+/// [`RecvFlags::ERRQUEUE`]: crate::net::RecvFlags::ERRQUEUE
+/// [module-level documentation]: self#references-for-get_ip_-and-set_ip_-functions
+#[cfg(linux_kernel)]
+#[inline]
+#[doc(alias = "IP_RECVERR")]
+pub fn set_ip_recverr<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_ip_recverr(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, IPPROTO_IP, IP_RECVERR)`
+///
+/// See the [module-level documentation] for more.
+///
+/// [module-level documentation]: self#references-for-get_ip_-and-set_ip_-functions
+#[cfg(linux_kernel)]
+#[inline]
+#[doc(alias = "IP_RECVERR")]
+pub fn ip_recverr<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::ip_recverr(fd.as_fd())
+}
+
+/// `setsockopt(fd, IPPROTO_IPV6, IPV6_RECVERR, value)`
+///
+/// Whether the socket reports extended errors. UDP, ping and raw sockets
+/// queue ICMP errors and local errors on the error queue. Read them with
+/// [`recvmsg`] and [`RecvFlags::ERRQUEUE`]. TCP sockets report ICMP errors
+/// right away as socket errors instead.
+///
+/// Disabling it drops the queued errors. Newer kernels keep queued
+/// timestamps and zerocopy notifications.
+///
+/// See the [module-level documentation] for more.
+///
+/// [`recvmsg`]: crate::net::recvmsg
+/// [`RecvFlags::ERRQUEUE`]: crate::net::RecvFlags::ERRQUEUE
+/// [module-level documentation]: self#references-for-get_ipv6_-and-set_ipv6_-functions
+#[cfg(linux_kernel)]
+#[inline]
+#[doc(alias = "IPV6_RECVERR")]
+pub fn set_ipv6_recverr<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+    backend::net::sockopt::set_ipv6_recverr(fd.as_fd(), value)
+}
+
+/// `getsockopt(fd, IPPROTO_IPV6, IPV6_RECVERR)`
+///
+/// See the [module-level documentation] for more.
+///
+/// [module-level documentation]: self#references-for-get_ipv6_-and-set_ipv6_-functions
+#[cfg(linux_kernel)]
+#[inline]
+#[doc(alias = "IPV6_RECVERR")]
+pub fn ipv6_recverr<Fd: AsFd>(fd: Fd) -> io::Result<bool> {
+    backend::net::sockopt::ipv6_recverr(fd.as_fd())
+}
+
 /// `getsockopt(fd, IPPROTO_IP, SO_ORIGINAL_DST)`
 ///
 /// Even though this corresponds to a `SO_*` constant, it is an `IPPROTO_IP`
