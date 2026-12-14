@@ -85,6 +85,30 @@ pub(crate) const SCM_TIMESTAMPING_PKTINFO: c_int =
 #[cfg(all(linux_raw_dep, feature = "net"))]
 pub(crate) const SOF_TIMESTAMPING_TX_COMPLETION: c_uint =
     linux_raw_sys::net::SOF_TIMESTAMPING_TX_COMPLETION as _;
+// libc lacks these error queue constants.
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_EE_ORIGIN_ZEROCOPY: u8 = linux_raw_sys::net::SO_EE_ORIGIN_ZEROCOPY as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_EE_ORIGIN_TXTIME: u8 = linux_raw_sys::net::SO_EE_ORIGIN_TXTIME as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_EE_CODE_TXTIME_INVALID_PARAM: u8 =
+    linux_raw_sys::net::SO_EE_CODE_TXTIME_INVALID_PARAM as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SO_EE_CODE_TXTIME_MISSED: u8 = linux_raw_sys::net::SO_EE_CODE_TXTIME_MISSED as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SCM_TSTAMP_SND: u32 = linux_raw_sys::net::SCM_TSTAMP_SND as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SCM_TSTAMP_SCHED: u32 = linux_raw_sys::net::SCM_TSTAMP_SCHED as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SCM_TSTAMP_ACK: u32 = linux_raw_sys::net::SCM_TSTAMP_ACK as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SCM_TSTAMP_COMPLETION: u32 = linux_raw_sys::net::SCM_TSTAMP_COMPLETION as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const PACKET_TX_TIMESTAMP: c_int = linux_raw_sys::if_packet::PACKET_TX_TIMESTAMP as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SOL_CAN_RAW: c_int = linux_raw_sys::can::SOL_CAN_RAW as _;
+#[cfg(all(linux_raw_dep, feature = "net"))]
+pub(crate) const SCM_CAN_RAW_ERRQUEUE: c_int = linux_raw_sys::can::SCM_CAN_RAW_ERRQUEUE as _;
 #[cfg(all(linux_raw_dep, feature = "mount"))]
 pub(crate) const MS_NOSYMFOLLOW: c_ulong = linux_raw_sys::general::MS_NOSYMFOLLOW as _;
 
@@ -94,7 +118,7 @@ pub(crate) use linux_raw_sys::general::{
 };
 #[cfg(all(linux_raw_dep, feature = "net"))]
 pub(crate) use linux_raw_sys::net::{
-    scm_timestamping, scm_timestamping64, scm_ts_pktinfo, so_timestamping,
+    scm_timestamping, scm_timestamping64, scm_ts_pktinfo, so_timestamping, sock_extended_err,
 };
 
 // libc lacks the CAN types on Android.
@@ -114,7 +138,7 @@ pub(crate) use linux_raw_sys::can::{
     CAN_RAW_JOIN_FILTERS, CAN_RAW_LOOPBACK, CAN_RAW_RECV_OWN_MSGS, CAN_RAW_XL_FRAMES,
     CAN_RAW_XL_VCID_OPTS, CAN_RAW_XL_VCID_RX_FILTER, CAN_RAW_XL_VCID_TX_PASS,
     CAN_RAW_XL_VCID_TX_SET, CAN_RTR_FLAG, CAN_SFF_MASK, J1939_IDLE_ADDR, J1939_NO_ADDR,
-    J1939_NO_NAME, J1939_NO_PGN, SOL_CAN_ISOTP, SOL_CAN_RAW,
+    J1939_NO_NAME, J1939_NO_PGN, SOL_CAN_ISOTP,
 };
 
 // TODO: Upstream these.

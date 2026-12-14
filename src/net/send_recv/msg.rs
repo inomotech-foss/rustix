@@ -11,7 +11,9 @@ use crate::net::addr::SocketAddrArg;
 #[cfg(linux_kernel)]
 use crate::net::UCred;
 #[cfg(linux_raw_dep)]
-use crate::net::{ScmTimestamping, ScmTsPktinfo, TimestampingFlags};
+use crate::net::{
+    ExtendedError, ExtendedErrorOrigin, ScmTimestamping, ScmTsPktinfo, TimestampingFlags,
+};
 #[cfg(linux_raw_dep)]
 use crate::timespec::{Nsecs, Secs, Timespec};
 use core::iter::FusedIterator;
@@ -100,6 +102,11 @@ macro_rules! cmsg_space {
             $len * 4 * ::core::mem::size_of::<::core::primitive::u32>(),
         )
     };
+    (ExtendedError($len:expr)) => {
+        $crate::net::__cmsg_space(
+            $len * 11 * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
     (Timestamping($len:expr)) => {
         $crate::net::__cmsg_space(
             $len * ::core::mem::size_of::<::core::primitive::u32>(),
@@ -161,6 +168,11 @@ macro_rules! cmsg_aligned_space {
     (ScmTimestampingPktinfo($len:expr)) => {
         $crate::net::__cmsg_aligned_space(
             $len * 4 * ::core::mem::size_of::<::core::primitive::u32>(),
+        )
+    };
+    (ExtendedError($len:expr)) => {
+        $crate::net::__cmsg_aligned_space(
+            $len * 11 * ::core::mem::size_of::<::core::primitive::u32>(),
         )
     };
     (Timestamping($len:expr)) => {
@@ -302,6 +314,14 @@ pub enum RecvAncillaryMessage<'a> {
     #[cfg(linux_raw_dep)]
     #[doc(alias = "SCM_TIMESTAMPING_OPT_STATS")]
     ScmTimestampingOptStats(&'a [u8]),
+    /// An error or notification from the error queue. Receive it with
+    /// [`RecvFlags::ERRQUEUE`].
+    #[cfg(linux_raw_dep)]
+    #[doc(alias = "IP_RECVERR")]
+    #[doc(alias = "IPV6_RECVERR")]
+    #[doc(alias = "SCM_CAN_RAW_ERRQUEUE")]
+    #[doc(alias = "PACKET_TX_TIMESTAMP")]
+    ExtendedError(ExtendedError),
 }
 
 /// Buffer for sending ancillary messages with [`sendmsg`] and
@@ -826,6 +846,51 @@ impl<'buf> AncillaryDrain<'buf> {
                 (c::SOL_SOCKET, c::SCM_TIMESTAMPING_OPT_STATS) => {
                     let stats: &'buf [u8] = slice::from_raw_parts(payload, payload_len);
                     Some(RecvAncillaryMessage::ScmTimestampingOptStats(stats))
+                }
+                #[cfg(linux_raw_dep)]
+                (c::IPPROTO_IP, c::IP_RECVERR)
+                | (c::IPPROTO_IPV6, c::IPV6_RECVERR)
+                | (c::SOL_CAN_RAW, c::SCM_CAN_RAW_ERRQUEUE)
+                | (c::SOL_PACKET, c::PACKET_TX_TIMESTAMP) => {
+                    let ee_len = size_of::<c::sock_extended_err>();
+                    if payload_len >= ee_len {
+                        let ee = payload.cast::<c::sock_extended_err>().read_unaligned();
+
+                        // IP sockets append the offender address. The family
+                        // is `AF_UNSPEC` if there is none. Skip addresses that
+                        // were cut off.
+                        let addr = payload.add(ee_len);
+                        let addr_len = payload_len - ee_len;
+                        let family = if addr_len >= size_of::<c::sa_family_t>() {
+                            addr.cast::<c::sa_family_t>().read_unaligned()
+                        } else {
+                            c::AF_UNSPEC as _
+                        };
+                        let full_len = if family == c::AF_INET as _ {
+                            size_of::<c::sockaddr_in>()
+                        } else if family == c::AF_INET6 as _ {
+                            size_of::<c::sockaddr_in6>()
+                        } else {
+                            0
+                        };
+                        let offender = if full_len != 0 && addr_len >= full_len {
+                            Some(SocketAddrAny::read(addr.cast(), full_len as _))
+                        } else {
+                            None
+                        };
+
+                        Some(RecvAncillaryMessage::ExtendedError(ExtendedError {
+                            errno: ee.ee_errno,
+                            origin: ExtendedErrorOrigin::from_raw(ee.ee_origin),
+                            type_: ee.ee_type,
+                            code: ee.ee_code,
+                            info: ee.ee_info,
+                            data: ee.__bindgen_anon_1.ee_data,
+                            offender,
+                        }))
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             }

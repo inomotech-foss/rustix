@@ -4,6 +4,8 @@ use crate::backend::c;
 use crate::ffi;
 #[cfg(linux_raw_dep)]
 use crate::timespec::Timespec;
+#[cfg(linux_raw_dep)]
+use crate::{io, net::SocketAddrAny};
 use bitflags::bitflags;
 
 /// A type for holding raw integer socket types.
@@ -2490,6 +2492,236 @@ pub struct ScmTsPktinfo {
     pub if_index: u32,
     /// The length of the packet, including the link layer header.
     pub pkt_length: u32,
+}
+
+/// `SO_EE_ORIGIN_*` constants for [`ExtendedError::origin`].
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+#[repr(transparent)]
+pub struct ExtendedErrorOrigin(u8);
+
+#[cfg(linux_raw_dep)]
+impl ExtendedErrorOrigin {
+    /// `SO_EE_ORIGIN_NONE`
+    pub const NONE: Self = Self(c::SO_EE_ORIGIN_NONE as _);
+    /// `SO_EE_ORIGIN_LOCAL`
+    pub const LOCAL: Self = Self(c::SO_EE_ORIGIN_LOCAL as _);
+    /// `SO_EE_ORIGIN_ICMP`
+    pub const ICMP: Self = Self(c::SO_EE_ORIGIN_ICMP as _);
+    /// `SO_EE_ORIGIN_ICMP6`
+    pub const ICMP6: Self = Self(c::SO_EE_ORIGIN_ICMP6 as _);
+    /// `SO_EE_ORIGIN_TIMESTAMPING`
+    #[doc(alias = "SO_EE_ORIGIN_TXSTATUS")]
+    pub const TIMESTAMPING: Self = Self(c::SO_EE_ORIGIN_TIMESTAMPING as _);
+    /// `SO_EE_ORIGIN_ZEROCOPY`
+    pub const ZEROCOPY: Self = Self(c::SO_EE_ORIGIN_ZEROCOPY as _);
+    /// `SO_EE_ORIGIN_TXTIME`
+    pub const TXTIME: Self = Self(c::SO_EE_ORIGIN_TXTIME as _);
+
+    /// Constructs an `ExtendedErrorOrigin` from a raw integer.
+    #[inline]
+    pub const fn from_raw(raw: u8) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw integer for this `ExtendedErrorOrigin`.
+    #[inline]
+    pub const fn as_raw(self) -> u8 {
+        self.0
+    }
+}
+
+/// An error or notification from the error queue.
+///
+/// The meaning of the fields depends on the [`origin`]. Convert it to a
+/// specific type with [`TryFrom`] and [`TryInto`]. These return
+/// [`Errno::INVAL`] if the origin doesn't match the requested type.
+///
+/// [`origin`]: Self::origin
+/// [`Errno::INVAL`]: crate::io::Errno::INVAL
+#[cfg(linux_raw_dep)]
+#[derive(Clone, Eq, PartialEq, Hash, Debug)]
+#[doc(alias = "sock_extended_err")]
+pub struct ExtendedError {
+    pub(crate) errno: u32,
+    pub(crate) origin: ExtendedErrorOrigin,
+    pub(crate) type_: u8,
+    pub(crate) code: u8,
+    pub(crate) info: u32,
+    pub(crate) data: u32,
+    pub(crate) offender: Option<SocketAddrAny>,
+}
+
+#[cfg(linux_raw_dep)]
+impl ExtendedError {
+    /// The error number, or `None` for notifications without one.
+    #[inline]
+    pub fn errno(&self) -> Option<io::Errno> {
+        if self.errno == 0 {
+            None
+        } else {
+            Some(io::Errno::from_raw_os_error(self.errno as _))
+        }
+    }
+
+    /// Where the error comes from.
+    #[inline]
+    pub fn origin(&self) -> ExtendedErrorOrigin {
+        self.origin
+    }
+
+    /// The ICMP type for ICMP errors.
+    #[inline]
+    pub fn type_(&self) -> u8 {
+        self.type_
+    }
+
+    /// A code that depends on the origin, such as the ICMP code.
+    #[inline]
+    pub fn code(&self) -> u8 {
+        self.code
+    }
+
+    /// Extra information that depends on the origin, such as the MTU.
+    #[inline]
+    pub fn info(&self) -> u32 {
+        self.info
+    }
+
+    /// Extra data that depends on the origin.
+    #[inline]
+    pub fn data(&self) -> u32 {
+        self.data
+    }
+
+    /// The source address of the packet that caused the error. For ICMP
+    /// errors, this is the host that sent the error. For transmit
+    /// timestamps, it can be the local address.
+    #[inline]
+    pub fn offender(&self) -> Option<&SocketAddrAny> {
+        self.offender.as_ref()
+    }
+}
+
+/// `SCM_TSTAMP_*` constants for [`TxTimestamp::stage`].
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+#[repr(transparent)]
+pub struct TimestampingStage(u32);
+
+#[cfg(linux_raw_dep)]
+impl TimestampingStage {
+    /// `SCM_TSTAMP_SND`
+    pub const SND: Self = Self(c::SCM_TSTAMP_SND as _);
+    /// `SCM_TSTAMP_SCHED`
+    pub const SCHED: Self = Self(c::SCM_TSTAMP_SCHED as _);
+    /// `SCM_TSTAMP_ACK`
+    pub const ACK: Self = Self(c::SCM_TSTAMP_ACK as _);
+    /// `SCM_TSTAMP_COMPLETION`
+    pub const COMPLETION: Self = Self(c::SCM_TSTAMP_COMPLETION as _);
+
+    /// Constructs a `TimestampingStage` from a raw integer.
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw integer for this `TimestampingStage`.
+    #[inline]
+    pub const fn as_raw(self) -> u32 {
+        self.0
+    }
+}
+
+/// A transmit timestamp report from the error queue.
+///
+/// It usually comes with a [`RecvAncillaryMessage::ScmTimestamping`] that
+/// holds the time.
+///
+/// [`RecvAncillaryMessage::ScmTimestamping`]: crate::net::RecvAncillaryMessage::ScmTimestamping
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub struct TxTimestamp {
+    /// The stage of the packet when the kernel took the timestamp.
+    pub stage: TimestampingStage,
+    /// The key of the packet with [`TimestampingFlags::OPT_ID`], or 0
+    /// without it.
+    pub key: u32,
+}
+
+#[cfg(linux_raw_dep)]
+impl TryFrom<ExtendedError> for TxTimestamp {
+    type Error = io::Errno;
+
+    /// Convert if the origin is [`ExtendedErrorOrigin::TIMESTAMPING`].
+    ///
+    /// Returns `Err(Errno::INVAL)` for other origins.
+    #[inline]
+    fn try_from(value: ExtendedError) -> Result<Self, Self::Error> {
+        if value.origin != ExtendedErrorOrigin::TIMESTAMPING {
+            return Err(io::Errno::INVAL);
+        }
+        Ok(Self {
+            stage: TimestampingStage(value.info),
+            key: value.data,
+        })
+    }
+}
+
+/// `SO_EE_CODE_TXTIME_*` constants for [`TxTimeError::code`].
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+#[repr(transparent)]
+pub struct TxTimeErrorCode(u8);
+
+#[cfg(linux_raw_dep)]
+impl TxTimeErrorCode {
+    /// `SO_EE_CODE_TXTIME_INVALID_PARAM`
+    pub const INVALID_PARAM: Self = Self(c::SO_EE_CODE_TXTIME_INVALID_PARAM as _);
+    /// `SO_EE_CODE_TXTIME_MISSED`
+    pub const MISSED: Self = Self(c::SO_EE_CODE_TXTIME_MISSED as _);
+
+    /// Constructs a `TxTimeErrorCode` from a raw integer.
+    #[inline]
+    pub const fn from_raw(raw: u8) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw integer for this `TxTimeErrorCode`.
+    #[inline]
+    pub const fn as_raw(self) -> u8 {
+        self.0
+    }
+}
+
+/// A packet that the kernel dropped because of its transmit time. Enable it
+/// with `TxTimeFlags::REPORT_ERRORS`.
+#[cfg(linux_raw_dep)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub struct TxTimeError {
+    /// The transmit time of the packet.
+    pub txtime: u64,
+    /// Why the kernel dropped the packet.
+    pub code: TxTimeErrorCode,
+}
+
+#[cfg(linux_raw_dep)]
+impl TryFrom<ExtendedError> for TxTimeError {
+    type Error = io::Errno;
+
+    /// Convert if the origin is [`ExtendedErrorOrigin::TXTIME`].
+    ///
+    /// Returns `Err(Errno::INVAL)` for other origins.
+    #[inline]
+    fn try_from(value: ExtendedError) -> Result<Self, Self::Error> {
+        if value.origin != ExtendedErrorOrigin::TXTIME {
+            return Err(io::Errno::INVAL);
+        }
+        Ok(Self {
+            txtime: (u64::from(value.data) << 32) | u64::from(value.info),
+            code: TxTimeErrorCode(value.code),
+        })
+    }
 }
 
 /// `AF_XDP` related types and constants.

@@ -338,8 +338,9 @@ fn test_timestamping_tx() {
     use rustix::io::{Errno, IoSlice};
     use rustix::net::{
         bind, getsockname, recvmsg, sendmsg_addr, socket, sockopt, AddressFamily,
-        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-        SendAncillaryMessage, SendFlags, SocketType, TimestampingFlags,
+        ExtendedErrorOrigin, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags,
+        SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketType, TimestampingFlags,
+        TimestampingStage, TxTimeError, TxTimestamp,
     };
     use std::mem::MaybeUninit;
     use std::net::{Ipv4Addr, SocketAddrV4};
@@ -352,7 +353,8 @@ fn test_timestamping_tx() {
     let addr = getsockname(&recv_sock).unwrap();
 
     let send_sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
-    let flags = TimestampingFlags::SOFTWARE | TimestampingFlags::OPT_TSONLY;
+    let flags =
+        TimestampingFlags::SOFTWARE | TimestampingFlags::OPT_TSONLY | TimestampingFlags::OPT_ID;
     match sockopt::set_socket_timestamping(&send_sock, flags, 0) {
         Ok(()) => {}
         // qemu-user doesn't support this option.
@@ -361,27 +363,110 @@ fn test_timestamping_tx() {
     }
 
     let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let mut send_space = [MaybeUninit::uninit(); rustix::cmsg_space!(Timestamping(1))];
-    let mut send_buffer = SendAncillaryBuffer::new(send_space.as_mut_slice());
-    assert!(send_buffer.push(SendAncillaryMessage::Timestamping(
-        TimestampingFlags::TX_SOFTWARE
-    )));
-    sendmsg_addr(
-        &send_sock,
-        &addr,
-        &[IoSlice::new(b"x")],
-        &mut send_buffer,
-        SendFlags::empty(),
-    )
-    .unwrap();
+    for _ in 0..2 {
+        let mut send_space = [MaybeUninit::uninit(); rustix::cmsg_space!(Timestamping(1))];
+        let mut send_buffer = SendAncillaryBuffer::new(send_space.as_mut_slice());
+        assert!(send_buffer.push(SendAncillaryMessage::Timestamping(
+            TimestampingFlags::TX_SOFTWARE
+        )));
+        sendmsg_addr(
+            &send_sock,
+            &addr,
+            &[IoSlice::new(b"x")],
+            &mut send_buffer,
+            SendFlags::empty(),
+        )
+        .unwrap();
+    }
 
-    // The error queue message also has an `IP_RECVERR` message.
-    let mut cmsg_space = [MaybeUninit::uninit(); 256];
-    let timestamps = (0..500)
+    for expected_key in 0..2 {
+        let mut cmsg_space =
+            [MaybeUninit::uninit(); rustix::cmsg_space!(ScmTimestamping(1), ExtendedError(1))];
+        let (timestamps, err) = (0..500)
+            .find_map(|_| {
+                let mut cmsg_buffer = RecvAncillaryBuffer::new(cmsg_space.as_mut_slice());
+                match recvmsg(
+                    &send_sock,
+                    &mut [],
+                    &mut cmsg_buffer,
+                    RecvFlags::ERRQUEUE | RecvFlags::DONTWAIT,
+                ) {
+                    Ok(_) => {}
+                    Err(Errno::AGAIN) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        return None;
+                    }
+                    Err(err) => panic!("{err}"),
+                }
+                let mut timestamps = None;
+                let mut err = None;
+                for msg in cmsg_buffer.drain() {
+                    match msg {
+                        RecvAncillaryMessage::ScmTimestamping(msg) => timestamps = Some(msg),
+                        RecvAncillaryMessage::ExtendedError(msg) => err = Some(msg),
+                        _ => {}
+                    }
+                }
+                Some((
+                    timestamps.expect("no SCM_TIMESTAMPING message"),
+                    err.expect("no IP_RECVERR message"),
+                ))
+            })
+            .expect("no error queue message");
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+
+        assert_eq!(timestamps.hardware, None);
+        let time = timestamps.software.unwrap();
+        let time = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+        assert!(before <= time, "{before:?} {time:?}");
+        assert!(time <= after, "{time:?} {after:?}");
+
+        assert_eq!(err.errno(), Some(Errno::NOMSG));
+        assert_eq!(err.origin(), ExtendedErrorOrigin::TIMESTAMPING);
+        assert_eq!(err.offender(), None);
+        assert_eq!(TxTimeError::try_from(err.clone()), Err(Errno::INVAL));
+        assert_eq!(
+            TxTimestamp::try_from(err),
+            Ok(TxTimestamp {
+                stage: TimestampingStage::SND,
+                key: expected_key,
+            })
+        );
+    }
+}
+
+#[cfg(linux_raw_dep)]
+#[test]
+fn test_extended_error_icmp() {
+    use rustix::io::Errno;
+    use rustix::net::{
+        bind, connect, getsockname, recvmsg, send, socket, sockopt, AddressFamily,
+        ExtendedErrorOrigin, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendFlags,
+        SocketAddrAny, SocketType,
+    };
+    use std::mem::MaybeUninit;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::time::Duration;
+
+    crate::init();
+
+    // Find a port that nothing listens on.
+    let closed = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    bind(&closed, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = getsockname(&closed).unwrap();
+    drop(closed);
+
+    let sock = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    sockopt::set_ip_recverr(&sock, true).unwrap();
+    connect(&sock, &addr).unwrap();
+    send(&sock, b"x", SendFlags::empty()).unwrap();
+
+    let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ExtendedError(1))];
+    let err = (0..500)
         .find_map(|_| {
             let mut cmsg_buffer = RecvAncillaryBuffer::new(cmsg_space.as_mut_slice());
             match recvmsg(
-                &send_sock,
+                &sock,
                 &mut [],
                 &mut cmsg_buffer,
                 RecvFlags::ERRQUEUE | RecvFlags::DONTWAIT,
@@ -394,16 +479,17 @@ fn test_timestamping_tx() {
                 Err(err) => panic!("{err}"),
             }
             cmsg_buffer.drain().find_map(|msg| match msg {
-                RecvAncillaryMessage::ScmTimestamping(timestamps) => Some(timestamps),
+                RecvAncillaryMessage::ExtendedError(err) => Some(err),
                 _ => None,
             })
         })
-        .expect("no SCM_TIMESTAMPING message");
-    let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        .expect("no IP_RECVERR message");
 
-    assert_eq!(timestamps.hardware, None);
-    let time = timestamps.software.unwrap();
-    let time = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
-    assert!(before <= time, "{before:?} {time:?}");
-    assert!(time <= after, "{time:?} {after:?}");
+    // ICMP destination unreachable, port unreachable.
+    assert_eq!(err.errno(), Some(Errno::CONNREFUSED));
+    assert_eq!(err.origin(), ExtendedErrorOrigin::ICMP);
+    assert_eq!(err.type_(), 3);
+    assert_eq!(err.code(), 3);
+    let offender = SocketAddrAny::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    assert_eq!(err.offender(), Some(&offender));
 }
